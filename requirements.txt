@@ -1,0 +1,6 @@
+# Runtime dependencies
+# (only stdlib is used by default; add packages here if you extend the tool)
+
+# Optional: for richer data handling and plotting
+# pandas>=1.5
+# matplotlib>=3.6
