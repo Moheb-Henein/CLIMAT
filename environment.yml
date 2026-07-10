@@ -1,0 +1,14 @@
+name: climat_env
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - pytorch-cuda=12.1
+  - torchaudio
+  - torchvision
+  - ipykernel
+  - cuda-nvcc
+  - jax
+  - jaxlib[build=*cuda*]
+  - nltk
+  - ipywidgets
