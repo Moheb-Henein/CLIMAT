@@ -1,155 +1,200 @@
+# CLIMAT: CLIP-based Localized Intercorrelated Multilabel Atmospheric Transformer
+
 <div align="center">
  
- <img src="https://github.com/Event-AHU/OpenPAR/blob/main/PromptPAR/figures/promptpar_logo.png" width="600">
- 
- **Official PyTorch implementation of "Pedestrian Attribute Recognition via CLIP based Vision-Language Fusion with Prompt Tuning"**
+ **Vision-Language Model for Multi-Label Weather and Attribute Classification**
  
  ------
  
 </div>
 
-> **[Pedestrian Attribute Recognition via CLIP based Vision-Language Fusion with Prompt Tuning]()**, Xiao Wang, Jiandong Jin, Chenglong Li*, Jin Tang, Cheng Zhang, Wei Wang 
+## Overview
 
+CLIMAT is a vision-language model for multi-label weather and attribute recognition. It leverages CLIP (Contrastive Language-Image Pre-training) combined with prompt tuning and transformer-based fusion to accurately classify multiple weather conditions and environmental attributes from images. The model achieves state-of-the-art performance on transient weather recognition and multi-label attribute prediction tasks.
 
-## Usage
-### Requirements
-we use single RTX A6000 48G GPU for training and evaluation. 
+## Model weights
+
+Download the trained model [[**weights**](https://drive.google.com/drive/folders/1ssEzBSuPi32BpNvbcx32K1X61Dek7agk?usp=drive_link
+)] place it under the main directory in folder weights
+
+## Jupyter Notebooks
+
+This repository includes several analytical and visualization notebooks for understanding model behavior and dataset characteristics:
+
+### 1. **Attention Visualization.ipynb**
+Visualizes and compares attention mechanisms across the model. Specifically compares:
+- **Region-aware attention**: Attention patterns with spatial constraints
+- **Standard attention**: Full transformer attention without restrictions
+
+This notebook is useful for understanding how the model focuses on different image regions when making predictions.
+
+**Key visualizations:**
+- Side-by-side comparison of region-aware vs standard attention heatmaps
+- Attention rollout across transformer layers
+- Attribute-specific attention maps at 224×224 resolution
+
+### 2. **test_error_analysis_transient.ipynb**
+Comprehensive error analysis on the transient weather dataset. Evaluates model predictions across multiple weather classes with class-specific thresholds (0.42-0.51).
+
+**Analysis includes:**
+- Scatter plots showing prediction distributions with quadrant labeling (TP/TN/FP/FN)
+- Residual analysis comparing predicted vs actual values
+- Individual error case visualization with error type annotations
+- Comprehensive 4×6 grid (rows: error types, columns: weather classes)
+
+**Outputs:** Identifies systematic prediction errors and class-specific failure modes.
+
+### 3. **test_error_analysis_mlw.ipynb**
+Error analysis specific to the multi-label weather (MLW) dataset. Provides similar analysis framework as the transient dataset but applied to different weather attribute combinations.
+
+### 4. **mlw_dataset_visualization.ipynb**
+Exploratory data analysis of the multi-label weather dataset focusing on:
+- **Conditional probabilities**: P(Y|X) for all weather attribute pairs
+- **Co-occurrence patterns**: Which weather conditions frequently appear together
+- **Label dependencies**: Statistical relationships between weather labels
+
+**Key findings:** Reveals weather attribute correlations and dependency structures useful for understanding label relationships.
+
+### 5. **transient_dataset_visualization.ipynb**
+Visualization of the transient weather dataset organized by monitoring stations. Displays:
+- Images organized in a 3×5 grid (3 monitoring stations × 5 samples per station)
+- Weather condition labels overlaid on images
+- Binary weather classifications (Sunny, Cloudy, Foggy, Snowy, Moist, Rainy)
+
+**Purpose:** Provides qualitative understanding of dataset diversity across different geographical stations and weather conditions.
+
+## Datasets
+
+### Transient Weather Recognition Dataset
+
+The transient weather dataset contains images captured across multiple monitoring stations with weather attribute labels.
+
+**Citation and Download:**
+- Paper: Laffont, Pierre-Yves, et al. "Transient attributes for high-level understanding and editing of outdoor scenes." ACM Transactions on graphics (TOG) 33.4 (2014): 1-11.
+- Access: http://transattr.cs.brown.edu/
+- Location in repo: `dataset/transient/`
+
+### Multi-Label Weather (MLW) Recognition Dataset
+
+The MLW dataset is designed for multi-label weather classification with complex label dependencies and co-occurrence patterns.
+
+**Citation and Download:**
+- Paper: Zhao, Bin, et al. "A CNN–RNN architecture for multi-label weather recognition." Neurocomputing 322 (2018): 47-57.
+- Access: https://github.com/wzgwzg/Multi-Label-Weather-Recognition
+- Location in repo: `dataset/MLW/`
+
+## Requirements
+
 ```
 Python 3.9.16
-pytorch 1.12.1
-torchvision 0.13.1
-scipy 1.10.0
-Pillow
-easydict
-tqdm
-opencv-python
+PyTorch 1.12.1+
+torchvision 0.13.1+
+PIL (Pillow)
+NumPy
+Pandas
+Matplotlib
+SciPy
+OpenCV
 ftfy
 regex
 ```
-
-
-### Configuration for Windows System 
-```python
-conda create -n OpenPAR
-conda activate OpenPAR
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
-pip install -r .\requirements.txt
-```
-
-* Download and install **CUDA** from [https://developer.nvidia.com/cuda-toolkit-archive](https://developer.nvidia.com/cuda-toolkit-archive)
-
- 
-
-
-
-## Dataset Processing (Here, let's take the PETA for an example) 
-
-* Download the PETA dataset directly from the Baidu Drive and place it under ``OpenPAR-main\PromptPAR\dataset"
-```python
-链接: https://pan.baidu.com/s/1Gv_VUSSb0QCDgD2evLrw7w?pwd=upfs 提取码: upfs
-``` 
-
-* Process the PETA dataset using the following script:
-```python
-  cd .\dataset\preprocess\ && python .\peta_pad.py
-```
-It will generate a new file ``pad.pkl". 
-
 * The pre-trained weight file is needed:
-  [[**jx_vit_base_p16_224-80ecf9dd.pth**](https://github.com/rwightman/pytorch-image-models/releases/download/v0.1-vitjx/jx_vit_base_p16_224-80ecf9dd.pth)] Download it and place it under ``OpenPAR-main/PromptPAR/" 
+  [[**jx_vit_base_p16_224-80ecf9dd.pth**](https://github.com/rwightman/pytorch-image-models/releases/download/v0.1-vitjx/jx_vit_base_p16_224-80ecf9dd.pth)] Download it and place it under the main directory
 
+### Installation
 
-## Training Script 
-```python
-python train.py PETA --use_textprompt --use_div --use_vismask --use_GL --use_mm_former
+# Install dependencies
+pip install -r requirements.txt
+
+## Usage
+We use single RTX A6000 48G GPU for training and evaluation.
+
+### Training
+
+```bash
+python train.py <DATASET> [--options]
 ```
 
-
-If you meet the following issues
-
-<img src="https://github.com/Event-AHU/OpenPAR/blob/main/PromptPAR/figures/screenshot_001.png" width="800">
-
-please modify the **num_workers** in the **train.py** to a smaller one (default num_workers=8), such as: 
-```python
-    train_set = MultiModalAttrDataset(args=args, split=args.train_split, transform=train_tsfm) 
-    train_loader = DataLoader(
-        dataset=train_set,
-        batch_size=args.batchsize, 
-        shuffle=True,
-        num_workers=2, 
-        pin_memory=True,  
-    )
-    valid_set = MultiModalAttrDataset(args=args, split=args.valid_split, transform=valid_tsfm) 
-    valid_loader = DataLoader(
-        dataset=valid_set,
-        batch_size=args.batchsize,
-        shuffle=False,
-        num_workers=2,
-        pin_memory=True,
-    )
+Example:
+```bash
+python train.py transient --use_textprompt --use_div --use_vismask --use_GL --use_mm_former
 ```
 
+### Testing
 
-If you handle all the issues, you can train the PromptPAR successfully!
-<img src="https://github.com/Event-AHU/OpenPAR/blob/main/PromptPAR/figures/screenshot_002.png" width="800">
-
-
-## Test Script 
-```python
-python test_example.py PETA --checkpoint --dir your_dir --use_div --use_vismask --vis_prompt 50 --use_GL --use_textprompt --use_mm_former 
+```bash
+python test_example.py <DATASET> --checkpoint --dir <checkpoint_dir> [--options]
 ```
 
-## Config
-|Parameters |Implication|
-|:---------------------|:---------:|
-| ag_threshold    | Thresholding in global localized image text aggregation (0,1) |
-| use_div    |  Whether or not to use regional splits  |
-| use_vismask    |  Whether to use a visual mask  |
-| use_GL    |  Whether or not to use global localized image text aggregation  |
-| use_textprompt    |  Whether or not to use text prompt   |
-| use_mm_former    |  Fusion of features using multimodal Transformer or linear layers  |
-| div_num    |  Number of split regions  |
-| overlap_row    |  Number of overlapping rows in the split regions   |
-| text_prompt    |  Number of text prompts  |
-| vis_prompt    |  Number of visual prompts |
-| vis_depth    |  Depth of visual prompts [1,24]  |
+### Configuration Parameters
 
-## Vit-Large Checkpoint Download
-Dataset  | BaiduYun | Extracted code| GoogleDrive
-|:-------------|:---------:|:---------:|:---------:|
-| RAP  | [BaiduYun](https://pan.baidu.com/s/1IgXM3EYjuWPxKylVlQG7iA) | 1oen | [GoogleDrive](https://drive.google.com/drive/folders/1GkpaMjJjRDDRnLABK08uoNsOsKXN-nD5?usp=sharing) 
-| PETA  | [BaiduYun](https://pan.baidu.com/s/196CDyMFX5rrMQEcC4kQ00w) | MMIC | [GoogleDrive](https://drive.google.com/drive/folders/1GkpaMjJjRDDRnLABK08uoNsOsKXN-nD5?usp=sharing)
-| PA100k  | [BaiduYun](https://pan.baidu.com/s/196CDyMFX5rrMQEcC4kQ00w) | MMIC | [GoogleDrive](https://drive.google.com/drive/folders/1GkpaMjJjRDDRnLABK08uoNsOsKXN-nD5?usp=sharing)
-## News: 
+| Parameter | Description |
+|:----------|:-----------|
+| `use_div` | Use regional splits for spatial attention |
+| `use_vismask` | Use visual mask for region-aware attention |
+| `use_GL` | Use global localized image text aggregation |
+| `use_textprompt` | Use text prompt tuning |
+| `use_mm_former` | Use multimodal Transformer for feature fusion |
+| `vis_prompt` | Number of visual prompts |
+| `text_prompt` | Number of text prompts |
 
+## Model Architecture
 
-## Abstract 
-Existing pedestrian attribute recognition (PAR) algorithms adopt pre-trained CNN (e.g., ResNet) as their backbone network for visual feature learning, which might obtain sub-optimal results due to the insufficient employment of the relations between pedestrian images and attribute labels. In this paper, we formulate PAR as a vision-language fusion problem and fully exploit the relations between pedestrian images and attribute labels. Specifically, the attribute phrases are first expanded into sentences, and then the pre-trained vision-language model CLIP is adopted as our backbone for feature embedding of visual images and attribute descriptions. The contrastive learning objective connects the vision and language modalities well in the CLIP-based feature space, and the Transformer layers used in CLIP can capture the long-range relations between pixels. Then, a multi-modal Transformer is adopted to fuse the dual features effectively and feed-forward network is used to predict attributes. To optimize our network efficiently, we propose the region-aware prompt tuning technique to adjust very few parameters(i.e., only the prompt vectors and classification heads) and fix both the pre-trained VL model and multi-modal Transformer. Our proposed PAR algorithm only adjusts 0.75\% learnable parameters compared with the fine-tuning strategy. It also achieves new state-of-the-art performance on both standard and zero-shot settings for PAR, including RAPv1, RAPv2, WIDER, PA100K, and PETA-ZS, RAP-ZS datasets. 
+CLIMAT combines:
+- **CLIP backbone**: Pre-trained vision-language model for feature extraction
+- **Prompt tuning**: Learnable prompt vectors for efficient adaptation
+- **Multimodal Transformer**: Fusion of visual and textual features
+- **Region-aware attention**: Spatial constraints for focused classification
 
-<img src="https://github.com/Event-AHU/OpenPAR/blob/main/PromptPAR/figures/frontImage.jpg" width="800">
+The model achieves efficient fine-tuning by only adjusting ~0.75% of parameters (prompts and classification heads) while keeping the CLIP encoder and fusion Transformer fixed.
 
+## Notebooks Execution Guide
 
+To run the analytical notebooks:
 
+1. **Prepare data**: Ensure datasets are downloaded and placed in `dataset/` directory
+2. **Train/evaluate model**: Run `train.py` to generate predictions and checkpoints
+3. **Open notebooks**: Launch Jupyter Lab/Notebook
+   ```bash
+   jupyter lab
+   ```
+4. **Run**: Execute notebooks for full analysis:
+   - `mlw_dataset_visualization.ipynb` (understand dataset structure)
+   - `transient_dataset_visualization.ipynb` (visualize samples)
+   - `test_error_analysis.ipynb` (evaluate predictions)
+   - `Attention Visualization.ipynb` (analyze model mechanisms)
 
+## Reproducibility
 
-## Our Proposed Approach 
-<img src="https://github.com/Event-AHU/OpenPAR/blob/main/PromptPAR/figures/pipeline.jpg" width="800">
+All notebooks use fixed random seeds (`random_state=42`) for reproducible results:
+- Dataset sampling
+- Attention visualization rollout computation
 
+<!-- ## Citation
 
+If you use CLIMAT in your research, please cite:
 
+```bibtex
+@article{climat2024,
+  title={Climate/Weather Attribute Recognition via CLIP-based Vision-Language Fusion},
+  author={[Your Author Names]},
+  journal={[Your Journal]},
+  year={2024}
+}
+``` -->
 
-## Experimental Results 
+## Foundation
 
-<img src="https://github.com/Event-AHU/OpenPAR/blob/main/PromptPAR/figures/featuremap_vis.png" width="800">
+This repository builds upon the [PromptPAR](https://github.com/Event-AHU/OpenPAR) framework for pedestrian attribute recognition. The region-aware prompt tuning technique and multimodal fusion architecture from PromptPAR have been adapted for weather and climate attribute recognition tasks.
 
-<img src="https://github.com/Event-AHU/OpenPAR/blob/main/PromptPAR/figures/attResults_vis.jpg" width="800">
+**PromptPAR Attribution:**
+- Original paper: Wang, Xiao, et al. "Pedestrian attribute recognition via CLIP-based prompt vision-language fusion." IEEE Transactions on Circuits and Systems for Video Technology 35.1 (2024): 148-161.
+- Authors: Xiao Wang, Jiandong Jin, Chenglong Li*, Jin Tang, Cheng Zhang, Wei Wang
+- Repository: https://github.com/Event-AHU/OpenPAR
 
-### Acknowledgments
+## Acknowledgments
 
-Our code is extended from the following repositories. We sincerely appreciate for their contributions.
-
-* [CLIP](https://github.com/openai/CLIP)
-* [VTB](https://github.com/cxh0519/VTB)
-* [Rethink of PAR](https://github.com/valencebond/Rethinking_of_PAR)
-
+- [OpenAI CLIP](https://github.com/openai/CLIP) - Vision-language pre-training foundation
+- [PromptPAR](https://github.com/Event-AHU/OpenPAR) - Region-aware prompt tuning approach
+- Dataset contributors and institutional partners
 
