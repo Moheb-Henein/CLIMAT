@@ -1,11 +1,9 @@
 import os
-from collections import OrderedDict
 
 import numpy as np
 import torch
 from easydict import EasyDict
 
-from tools.utils import may_mkdirs
 
 
 from sklearn.metrics import classification_report
@@ -13,7 +11,6 @@ from sklearn import metrics
 
 import numpy as np
 from scipy.optimize import minimize_scalar
-
 def ratio2weight(targets, ratio):
     ratio = torch.from_numpy(ratio).type_as(targets)
     pos_weights = targets * (1 - ratio)
@@ -22,7 +19,6 @@ def ratio2weight(targets, ratio):
 
     # for RAP dataloader, targets element may be 2, with or without smooth, some element must great than 1
     weights[targets > 1] = 0.0
-    # print(weights)
     return weights
 
 def count_parameters(model,model2,selected_param_names,selected_param_names2):
@@ -98,9 +94,7 @@ def custom_replace(tensor,on_neg_1,on_zero,on_one):
         return res
 
 def get_pedestrian_metrics(gt_label, preds_probs, thresholds = None, other = False):
-    # print(gt_label, preds_probs)
     print(f'Label shape : {gt_label.shape}')
-    # print(gt_label[0])
     if thresholds is None :
         thresholds = 0.5
     # Apply per-label thresholds if provided    
@@ -113,8 +107,6 @@ def get_pedestrian_metrics(gt_label, preds_probs, thresholds = None, other = Fal
         other = (pred_label == 0).all(axis=1)
         pred_label = np.column_stack((pred_label, other.astype(int)))
 
-    # print(f'After adding other, Label shape : {gt_label.shape}')
-    # print(f'After adding other, Pred shape : {pred_label.shape}')
 
      
     eps = 1e-20
@@ -174,13 +166,7 @@ def get_pedestrian_metrics(gt_label, preds_probs, thresholds = None, other = Fal
     result.instance_recall = instance_recall
     result.instance_f1 = instance_f1
 
-    # optimal_threshold = 0.5
     result.error_num, result.fn_num, result.fp_num = false_pos + false_neg, false_neg, false_pos
-    # preds_bin = preds_probs.copy()
-    # preds_bin[preds_bin < threshold] = 0
-    # preds_bin[preds_bin >= threshold] = 1
-    # print(gt_label,preds_bin)
-    # print(instance_recall)
     CP = metrics.precision_score(gt_label, pred_label, average='macro')
     CR = metrics.recall_score(gt_label, pred_label, average='macro')
     CF1 = (2*CP*CR)/(CP+CR)
@@ -188,7 +174,9 @@ def get_pedestrian_metrics(gt_label, preds_probs, thresholds = None, other = Fal
     OR = metrics.recall_score(gt_label, pred_label, average='micro')
     OF1 = (2*OP*OR)/(OP+OR)  
     meanAP = metrics.average_precision_score(gt_label,preds_probs, average='macro', pos_label=1)
-
+    result.cf1 = CF1
+    result.of1 = OF1
+    result.map = meanAP
     print('----')
     print('mAP:   {:0.4f}'.format(meanAP*100))
     print('----')
@@ -199,8 +187,6 @@ def get_pedestrian_metrics(gt_label, preds_probs, thresholds = None, other = Fal
     print('OR:    {:0.4f}'.format(OR*100))
     print('OF1:   {:0.4f}'.format(OF1*100))
     report = classification_report(gt_label, pred_label,digits=3,zero_division=1)
-    # print(gt_label[0],preds_bin[0])
-    # print(gt_label.shape,preds_bin.shape)
     print(report)
     return result
 
@@ -245,7 +231,6 @@ def get_signle_metrics(gt_label, preds_probs, threshold=0.45):
     result.instance_prec = np.mean(result.label_prec)
     result.instance_recall = np.mean(result.label_pos_recall)
 
-    #result.error_num, result.fn_num, result.fp_num = false_pos + false_neg, false_neg, false_pos
 
     return result
 
@@ -260,4 +245,44 @@ def find_per_label_thresholds(y_true, y_probs):
         res = minimize_scalar(obj, bounds=(0, 1), method='bounded')
         best_thresholds[i] = res.x
         
+    return best_thresholds
+
+
+from sklearn.metrics import precision_recall_curve
+
+def find_per_label_thresholds_auc(y_true, y_probs):
+    """
+    Finds the optimal threshold for each label to maximize the F1 score.
+    """
+    n_labels = y_true.shape[1]
+    best_thresholds = np.zeros(n_labels)
+    
+    for i in range(n_labels):
+        yt = y_true[:, i] > 0.5
+        yp = y_probs[:, i]
+        
+        # If a label has no positive samples, default threshold to 0.5
+        if not np.any(yt):
+            best_thresholds[i] = 0.5
+            continue
+            
+        # Get precision, recall, and thresholds from precision_recall_curve
+        precision, recall, thresholds = precision_recall_curve(yt, yp)
+        
+        # Calculate F1 score for all thresholds
+        # Handle division by zero safely
+        with np.errstate(divide='ignore', invalid='ignore'):
+            f1_scores = 2 * (precision * recall) / (precision + recall)
+            f1_scores = np.nan_to_num(f1_scores)
+            
+        # Find the threshold that maximizes the F1 score
+        best_idx = np.argmax(f1_scores)
+        
+        # precision_recall_curve returns thresholds of length n_thresholds 
+        # where precision/recall have length n_thresholds + 1
+        if best_idx < len(thresholds):
+            best_thresholds[i] = thresholds[best_idx]
+        else:
+            best_thresholds[i] = 1.0  # Fallback if max is at the very end
+            
     return best_thresholds

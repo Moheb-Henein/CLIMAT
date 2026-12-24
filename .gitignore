@@ -1,5 +1,20 @@
+# Data, weights and results
 weights/
+logs/
 dataset/MLW/
 dataset/transient/
 dataset/PETA/
-jx_vit_base_p16_224-80ecf9dd.pth
+*.pth
+*.pt
+*.pkl
+*.tar.gz
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+
+# Editors
+.vscode/
+.idea/

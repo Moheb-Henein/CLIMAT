@@ -117,7 +117,7 @@ python train.py <DATASET> [--options]
 
 Example:
 ```bash
-python train.py transient --use_textprompt --use_div --use_vismask --use_GL --use_mm_former
+python train.py transient --use_textprompt --use_div --use_vismask --use_GL --use_mm_former --mm_layers 2
 ```
 
 ### Testing
@@ -137,6 +137,8 @@ python test_example.py <DATASET> --checkpoint --dir <checkpoint_dir> [--options]
 | `use_mm_former` | Use multimodal Transformer for feature fusion |
 | `vis_prompt` | Number of visual prompts |
 | `text_prompt` | Number of text prompts |
+| `mm_layers` | Number of Transformer layers|
+
 
 ## Model Architecture
 
@@ -146,7 +148,9 @@ CLIMAT combines:
 - **Multimodal Transformer**: Fusion of visual and textual features
 - **Region-aware attention**: Spatial constraints for focused classification
 
-The model achieves efficient fine-tuning by only adjusting ~0.75% of parameters (prompts and classification heads) while keeping the CLIP encoder and fusion Transformer fixed.
+MM-former trainable params: 1193490 || prompt trainable params: 1398797
+trainable params: 2592287 || all params: 444378400 || trainable%: 0.583351260997
+The model achieves efficient fine-tuning by only adjusting ~0.6% of parameters (prompts and classification heads) while keeping the CLIP encoder and fusion Transformer fixed.
 
 ## Notebooks Execution Guide
 

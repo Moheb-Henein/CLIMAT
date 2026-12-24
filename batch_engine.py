@@ -2,17 +2,14 @@ import time
 
 import numpy as np
 import torch
-from torch.nn.utils import clip_grad_norm_
-from tqdm import tqdm
 import log_untils
-from tools.utils import AverageMeter, to_scalar, time_str
-from tools.function import custom_replace
-def batch_trainer(epoch, model,clip_model, train_loader, criterion, optimizer,prompt_optimizer,args
-                #   ,clip_model_vit
-                ):
+from tools.utils import AverageMeter, to_scalar
+
+scaler = torch.amp.GradScaler('cuda')
+
+
+def batch_trainer(epoch, model, clip_model, train_loader, criterion, optimizer, prompt_optimizer, args):
     model.train()
-    # clip_model.train()
-    epoch_time = time.time()
     loss_meter = AverageMeter()
     batch_num = len(train_loader)
     gt_list = []
@@ -22,39 +19,32 @@ def batch_trainer(epoch, model,clip_model, train_loader, criterion, optimizer,pr
     metric_logger = log_untils.MetricLogger(delimiter="  ")
     header = 'Epoch: [{}]'.format(epoch)
     for step, (imgs, gt_label, _,) in enumerate(metric_logger.log_every(train_loader, int(batch_num/2), header)):    
-        batch_time = time.time()
-        # print(gt_label,mask)
-        imgs, gt_label = imgs.cuda(), gt_label.cuda().float()
-        # print(gt_label)
-        # train_logits,final_similarity = model(imgs,clip_model=clip_model, mask = mask)
-        train_logits,final_similarity,_ = model(imgs,clip_model=clip_model
-                                            #   , mask = mask
-                                            #   ,clip_model_vit=clip_model_vit
-                                              )
-        train_probs = torch.sigmoid(train_logits).float()
-        # unk_mask = custom_replace(mask,1,0,0)
-        if args.use_GL :
-            classifier_loss = criterion(train_probs, gt_label,unk_mask=None)
-            # classifier_loss = criterion(train_logits, gt_label,unk_mask=unk_mask)
-            clip_loss = criterion(final_similarity, gt_label,unk_mask=None)
-            train_loss =  classifier_loss + 0.5 * clip_loss
-        else :
-            # train_loss = criterion(train_logits, gt_label,unk_mask=unk_mask)
-            train_loss = criterion(train_probs, gt_label,unk_mask=None).float()
-            
         optimizer.zero_grad()
         prompt_optimizer.zero_grad()
-
-        train_loss.backward()#反向传播
+        imgs, gt_label = imgs.cuda(), gt_label.cuda().float()
+        with torch.amp.autocast('cuda', dtype=torch.float16, enabled=True):
+            train_logits, final_similarity, _ = model(imgs, clip_model=clip_model)
+        train_probs = torch.sigmoid(train_logits).float()
+        if args.use_GL :
+            classifier_loss = criterion(train_probs, gt_label)
+            clip_loss = criterion(final_similarity, gt_label)
+            with torch.amp.autocast('cuda', dtype=torch.float16, enabled=True):
+                train_loss =  classifier_loss + args.alpha * clip_loss
+            train_loss =  classifier_loss + args.alpha * clip_loss
+        else :
+            with torch.amp.autocast('cuda', dtype=torch.float16, enabled=True):
+                train_loss = criterion(train_probs, gt_label).float()
+            
+        
+        scaler.scale(train_loss).backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0)
         torch.nn.utils.clip_grad_norm_(clip_model.parameters(), 10.0)
-        optimizer.step()
-        prompt_optimizer.step()
+        scaler.step(optimizer)
+        scaler.step(prompt_optimizer)
+        scaler.update()
         loss_meter.update(to_scalar(train_loss))
 
         gt_list.append(gt_label.cpu().numpy())
-        # print(train_logits)
-        # train_probs = torch.sigmoid(train_logits)
         preds_probs.append(train_probs.detach().cpu().numpy())
 
         metric_logger.update(train_loss=train_loss.item())
@@ -76,46 +66,76 @@ def batch_trainer(epoch, model,clip_model, train_loader, criterion, optimizer,pr
     return train_loss, gt_label, preds_probs
 
 
-def valid_trainer(model,clip_model,valid_loader,criterion,args,attn_map=False):
+def valid_trainer(model, clip_model, valid_loader, criterion, args, attn_map=False):
     model.eval()
     loss_meter = AverageMeter()
     preds_probs = []
     gt_list = []
-    if attn_map:
-        accumulated_attn1 = []
-        accumulated_attn2 = []
-
+    accumulated_attn1 = []
+    accumulated_attn2 = []
+    # Calculate the average inference time for the entire validation set
+    total_inference_time = 0
+    start_time = time.time()
     with torch.no_grad():
         for step, (imgs, gt_label, _) in enumerate(valid_loader):
-            imgs = imgs.cuda()
-            gt_label = gt_label.cuda()       
             gt_list.append(gt_label.cpu().numpy())
-            gt_label[gt_label == -1] = 0
-            model = model.eval()
-            clip_model = clip_model.eval()
-            valid_logits,final_similarity, attns = model(imgs,clip_model=clip_model)
-            if attn_map:
+            gt_label = gt_label.cuda().float() # Ensure continuous float for loss
+            # Check if we are using 3-crop TTA shape: [B, 3, C, H, W]
+            if imgs.dim() == 5:
+                b, num_crops, c, h, w = imgs.shape
+                # Flatten batch and crop dimensions: [B * 3, C, H, W]
+                imgs_flat = imgs.view(-1, c, h, w).cuda()
+                
+                # Forward pass for all crops simultaneously
+                valid_logits, final_similarity, attns = model(imgs_flat, clip_model=clip_model)
+                valid_probs = torch.sigmoid(valid_logits) # [B * 3, Num_Classes]
+                
+                # Reshape back and average probabilities across the 3 TTA crops: [B, Num_Classes]
+                valid_probs = valid_probs.view(b, num_crops, -1).mean(dim=1)
+                
+                # For loss computation, use the center crop logits (index 1) or mean logits
+                center_logits = valid_logits.view(b, num_crops, -1)[:, 1, :]
+                if args.use_div and final_similarity is not None:
+                    # If final_similarity also has crops, handle or slice similarly
+                    center_sim = final_similarity.view(b, num_crops, -1)[:, 1, :] if final_similarity.dim() == 2 else final_similarity
+                    classifier_loss = criterion(center_logits, gt_label)
+                    clip_loss = criterion(center_sim, gt_label)
+                    valid_loss = classifier_loss + 0.5 * clip_loss
+                else:
+                    valid_loss = criterion(center_logits, gt_label)
+            else:
+                # Standard single-image evaluation fallback: [B, C, H, W]
+                imgs = imgs.cuda()
+                valid_logits, final_similarity, attns = model(imgs, clip_model=clip_model)
+                valid_probs = torch.sigmoid(valid_logits)
+                
+                if args.use_div and final_similarity is not None:
+                    classifier_loss = criterion(valid_logits, gt_label)
+                    clip_loss = criterion(final_similarity, gt_label)
+                    valid_loss = classifier_loss + 0.5 * clip_loss
+                else:
+                    valid_loss = criterion(valid_logits, gt_label)
+            
+            # Safely accumulate attention maps if returned
+            if attns and len(attns) > 0:
                 accumulated_attn1.append(attns[0].detach().cpu())
+            if attns and len(attns) > 1:
                 accumulated_attn2.append(attns[1].detach().cpu())
-                pass
-            valid_probs = torch.sigmoid(valid_logits)
-            if args.use_div:
-                classifier_loss = criterion(valid_probs, gt_label,unk_mask=None)
-                clip_loss = criterion(final_similarity, gt_label,unk_mask=None)
-                valid_loss = classifier_loss + 0.5 * clip_loss
-            else :
-                valid_loss = criterion(valid_probs, gt_label,unk_mask=None)
+                
             preds_probs.append(valid_probs.detach().cpu().numpy())
-           
             loss_meter.update(to_scalar(valid_loss))
-
+        total_inference_time += time.time() - start_time
+    torch.cuda.empty_cache() # Clears unused cached memory periodically
     valid_loss = loss_meter.avg
-
     gt_label = np.concatenate(gt_list, axis=0)
     preds_probs = np.concatenate(preds_probs, axis=0)
-    if attn_map:
-        final_attn1 = torch.cat(accumulated_attn1, dim=0)
-        final_attn2 = torch.cat(accumulated_attn2, dim=0)
-        return valid_loss, gt_label, preds_probs, (final_attn1, final_attn2)
-    else:
-        return valid_loss, gt_label, preds_probs
+    print(f"Average inference time per batch: {total_inference_time / len(valid_loader):.4f} seconds")
+    
+    if attn_map:   
+        attn_maps = []
+        if accumulated_attn1:
+            attn_maps.append(torch.cat(accumulated_attn1, dim=0))
+        if accumulated_attn2:
+            attn_maps.append(torch.cat(accumulated_attn2, dim=0))
+        return valid_loss, gt_label, preds_probs, attn_maps
+    return valid_loss, gt_label, preds_probs

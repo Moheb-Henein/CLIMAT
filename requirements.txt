@@ -1,7 +1,24 @@
-scipy
-pillow
-easydict
-tqdm
-opencv-python
-ftfy
-regex
+# Tested with Python 3.12
+torch==2.10.0
+torchvision==0.25.0
+numpy==1.26.4
+scipy==1.14.1
+pandas==2.2.2
+pillow==10.2.0
+scikit-learn==1.4.2
+scikit-multilearn==0.2.0
+easydict==1.13
+ftfy==6.3.1
+regex==2024.9.11
+tqdm==4.67.1
+setuptools<81  # clip/clip.py imports pkg_resources
+
+# Notebooks
+jupyterlab
+matplotlib==3.8.3
+matplotlib-venn==1.1.2
+seaborn==0.13.2
+scikit-image==0.24.0
+
+# Hyperparameter search (optimize_and_train.py)
+optuna==5.0.0

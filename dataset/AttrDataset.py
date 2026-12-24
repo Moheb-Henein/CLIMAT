@@ -1,201 +1,249 @@
 import os
 import pickle
-
-
+import random
+import torch
 import torch.utils.data as data
 from PIL import Image
-import random
 import torchvision.transforms as T
 
+
+class RandomWidthSquareCrop:
+    """
+    Crops an image and resizes it to target dimensions (default 224x224).
+    - Landscape / Square: Keeps full height (h) and randomly crops along the width.
+    - Portrait: Keeps the full image.
+    """
+    def __init__(self, height=224, width=224):
+        self.target_height = height
+        self.target_width = width
+
+    def __call__(self, img):
+        w, h = img.size
+        
+        if w == h:
+            img = T.RandomCrop((self.target_height, self.target_width))(img)
+        elif w > h:
+            crop_w = h
+            max_left = w - crop_w
+            left = random.randint(0, max_left) if max_left > 0 else 0
+            img = img.crop((left, 0, left + crop_w, h))
+        else:
+            # Portrait: Keep full image
+            pass 
+        return img
+
+class CenterWidthSquareCrop:
+    """Deterministically crops a square region (H x H) from the center of the width axis."""
+    def __call__(self, img):
+        w, h = img.size
+        if w < h:
+            return img
+        crop_size = h
+        left = (w - crop_size) // 2
+        return img.crop((left, 0, left + crop_size, h))
+
+
 class MultiModalAttrDataset(data.Dataset):
-
-    def __init__(self, split, args, transform=None, target_transform=None, testing = False, known_labels = 0):
-
-        assert args.dataset in ['PA100k', 'RAPV1','RAPV2','PETA','WIDER','RAPzs','PETAzs','UPAR','YCJC','MLW','transient'], \
-            f'dataset name {args.dataset} is not exist,The legal name is PA100k,RAPV1,RAPV2,PETA,WIDER'
-        # print(os.getcwd())
-        print(args.dataset)
-        dataset_dir='dataset/' #Set this to the directory where the dataset is located
+    def __init__(self, split, args, transform=None, target_transform=None, testing=False, known_labels=0, fold_idx=0):
+        """
+        Parameters:
+        -----------
+        split : str
+            Dataset split ('train', 'val', 'test', 'trainval')
+        args : object
+            Configuration arguments containing dataset name, dimensions, etc.
+        transform : callable, optional
+            Transform to apply to the image.
+        target_transform : callable, optional
+            Transform to apply to the label.
+        testing : bool
+            Whether in testing mode.
+        known_labels : int
+            Number of known labels for partial-label settings.
+        fold_idx : int
+            The fold index (0 to N-1) to use when K-Fold cross-validation is active.
+        """
+        legal_datasets = ['PA100k', 'RAPV1', 'RAPV2', 'PETA', 'WIDER', 'RAPzs', 'PETAzs', 'UPAR', 'YCJC', 'MLW', 'transient']
+        assert args.dataset in legal_datasets, f'dataset name {args.dataset} does not exist. Legal names: {legal_datasets}'
+        
+        print(f"Loading dataset: {args.dataset} (Split: {split}, Fold: {fold_idx})")
+        dataset_dir = 'dataset/' 
+        
         if args.dataset == 'transient':
-            dataset_info = pickle.load(open(dataset_dir+f'/{args.dataset}/'+f'{args.dataset}_reg.pkl','rb+'))
-        elif args.dataset=='MLW':
-            dataset_info = pickle.load(open(dataset_dir+f'/{args.dataset}/'+'mlw.pkl','rb+'))
-        elif args.dataset!='RAPzs' and args.dataset!='PETAzs':
-            dataset_info = pickle.load(open(dataset_dir+args.dataset+"/pad.pkl", 'rb+'))
-        elif args.dataset=='RAPzs':
-            dataset_info = pickle.load(open(dataset_dir+'RAPV2'+"/dataset_zs_pad.pkl", 'rb+'))
-        elif args.dataset=='PETAzs':
-            dataset_info = pickle.load(open(dataset_dir+'PETA'+"/dataset_zs_pad.pkl", 'rb+'))   
-        print(dataset_info.attributes)
-        #dataset_info = pickle.load(open('/data/jinjiandong/datasets/yichangjiance/pad.pkl', 'rb+'))
+            legacy_path = os.path.join(dataset_dir, args.dataset, f'{args.dataset}_reg.pkl')   
+            dataset_info = pickle.load(open(legacy_path, 'rb+'))
+
+        elif args.dataset == 'MLW':
+            legacy_path = os.path.join(dataset_dir, args.dataset, 'mlw.pkl')
+            
+            dataset_info = pickle.load(open(legacy_path, 'rb+'))
+        elif args.dataset != 'RAPzs' and args.dataset != 'PETAzs':
+            dataset_info = pickle.load(open(os.path.join(dataset_dir, args.dataset, "pad.pkl"), 'rb+'))
+        elif args.dataset == 'RAPzs':
+            dataset_info = pickle.load(open(os.path.join(dataset_dir, 'RAPV2', "dataset_zs_pad.pkl"), 'rb+'))
+        elif args.dataset == 'PETAzs':
+            dataset_info = pickle.load(open(os.path.join(dataset_dir, 'PETA', "dataset_zs_pad.pkl"), 'rb+')) 
+
+        print("Attributes:", dataset_info.attributes)
 
         img_id = dataset_info.image_name
-        # print(img_id.shape)
         attr_label = dataset_info.label
 
-        assert split in dataset_info.partition.keys(), f'split {split} is not exist'
+        # Handle partition extraction supporting both K-Fold structures and static legacy splits
+        if hasattr(dataset_info.partition, 'folds') and split in ['train', 'val']:
+            self.img_idx = dataset_info.partition.folds[fold_idx][split]
+        elif split in dataset_info.partition.keys():
+            self.img_idx = dataset_info.partition[split]
+        else:
+            raise ValueError(f"Split '{split}' not found in dataset partitions for fold {fold_idx}.")
 
-        self.dataset = args.dataset
-        self.transform = transform
-        self.target_transform = target_transform
-
-        self.root_path = dataset_info.root
-
-        self.attr_id = dataset_info.attributes
-        self.attr_num = len(self.attr_id)
-        self.attributes=dataset_info.attributes
-        
-        self.img_idx = dataset_info.partition[split]
-        # print(self.img_idx)
         if isinstance(self.img_idx, list):
-            # print(self.img_idx)
             self.img_idx = self.img_idx[0]
-        self.img_num = self.img_idx.shape[0]
+            
+        self.img_num = len(self.img_idx)
         self.img_id = [img_id[i] for i in self.img_idx]
 
         self.label = attr_label[self.img_idx]
         self.label_all = self.label
         self.testing = testing
         self.known_labels = known_labels
+        self.transform = transform
+        self.target_transform = target_transform
+        # --- Compute pos_weights automatically for the training fold split ---
+        if split in ['train','trainval']:
+            targets_tensor = torch.tensor(self.label, dtype=torch.float32)
+            pos_counts = (targets_tensor >= 0.5).sum(dim=0).float()
+            neg_counts = (targets_tensor < 0.5).sum(dim=0).float()
+            
+            # Prevent division by zero for classes with 0 positives
+            pos_counts = torch.clamp(pos_counts, min=1.0)
+            
+            # Inverse frequency weighting
+            self.pos_weights = neg_counts / pos_counts 
+            print(f"Computed pos_weights for {split} split: {self.pos_weights}")  
+        else:
+            self.pos_weights = None
+
         if args.dataset == 'transient':
             self.stationary_idx = dataset_info.stationary_idx[self.img_idx]
-        self.attr_name = dataset_info.attr_name
+            
+        self.attr_id = dataset_info.attributes
+        self.attr_num = len(self.attr_id)
+        self.attributes = dataset_info.attributes
+        self.attr_name = getattr(dataset_info, 'attr_name', self.attributes)
+        self.root_path = dataset_info.root
+        self.dataset = args.dataset
+        self.split = split
     def __getitem__(self, index):
-        imgname, gt_label = self.img_id[index], self.label[index]
+        imgname = self.img_id[index]
+        gt_label = self.label[index]
         
-        imgpath = os.path.join(self.root_path, imgname)
-        img_pil = Image.open(imgpath)
-        
-        # Mask sky region
-        # sky_mask = imgname.split('.')[0]+"_mask.png"
-        # sky_pil = Image.open(os.path.join(self.root_path, sky_mask)).convert('L')
-        # img_pil = img_pil.convert('RGB')
-        # img_pil_np = np.array(img_pil)
-        # sky_mask_np = np.array(sky_pil)
-        # img_pil_np[sky_mask_np==1] = 0  # Set sky region to black
-        # img_pil = Image.fromarray(img_pil_np)
+        imgpath = os.path.join(self.root_path if hasattr(self, 'root_path') else 'dataset/MLW/imgs', imgname)
+        # Fallback root path lookup if attribute is missing
+        if not hasattr(self, 'root_path'):
+            self.root_path = 'dataset/MLW/imgs'
+            imgpath = os.path.join(self.root_path, imgname)
 
-        # img=cv2.imread(imgpath)#112*410,#1108
-        # heigth,width = img.shape[0],img.shape[1]   #获取图片的长和宽#255,104
-        # n = heigth/224
-        # #等比例缩小图片
-        # new_heigth = heigth/n 
-        # new_width = width/n
-        # a,b,c=0,0,0
-        # if (new_heigth <=224) and (new_width <=224):
-        #     img = cv2.resize(img, (int(new_width), int(new_heigth)))
-        #     a = int((224 - new_heigth) / 2)
-        #     b = int((224 - new_width) / 2)
-        #     change_width=a*2+img.shape[0]
-        #     if(change_width<224): 
-        #         c=a+224-change_width
-        #     elif (change_width==224): 
-        #         c=a
-        #     else : 
-        #         c=a-224+change_width
-        #     #cv2.imwrite("saved_image_file\\"+str(1)+".jpg", cv2.copyMakeBorder(img, c,a, b, b, cv2.BORDER_CONSTANT, value=[255, 255, 255]))
-        #     #打印保存成功
-        #     #print("save {}.jpg successful !".format(1))
-        # img_pil=Image.fromarray(cv2.cvtColor(cv2.copyMakeBorder(img, c,a, b, b, cv2.BORDER_CONSTANT, value=[0, 0, 0]), cv2.COLOR_BGR2RGB))
-        
+        img_pil = Image.open(imgpath).convert('RGB')
+        if self.target_transform is not None:
+            gt_label = self.target_transform(gt_label)
+
+        if self.dataset == 'transient':
+            if self.split in ['val', 'test']:
+                pil_crops = get_aspect_preserving_crops(img_pil, target_size=224)
+    
+                # Apply self.transform (which includes T.ToTensor() and Normalize) to each PIL crop, then stack
+                crops = torch.stack([self.transform(crop) for crop in pil_crops], dim=0)
+                
+                return crops, gt_label, imgname
         if self.transform is not None:
-            padding = get_square_padding(img_pil)
-            # print(img_pil.size, padding)
-            img_pil = T.Pad(padding, fill = 0, padding_mode = 'constant')(img_pil)
-            # print(img_pil.size)
             img_pil = self.transform(img_pil)
 
-        # gt_label = gt_label.astype(np.float32)
-        # unk_mask_indices = get_unk_mask_indices(self.attr_num,self.testing,self.known_labels,img_pil)
-        # mask = torch.tensor(gt_label.copy())
-        # mask.scatter_(0,torch.Tensor(unk_mask_indices).long() , -1)
-        # print(gt_label,mask)
-        if self.target_transform is not None:
-            gt_label = self.transform(gt_label)
-        # print(mask.size)
-        # if self.dataset == 'transient':
-        #     img_stationary = self.stationary_idx[index]
-        #     return img_pil, gt_label, imgname, img_stationary
+       
+
         return img_pil, gt_label, imgname
     
     def load_image_by_name(self, imgname):
         imgpath = os.path.join(self.root_path, imgname)
         img_pil = Image.open(imgpath).convert("RGB")
-        # if self.transform is not None:
-        #     img_pil = self.transform(img_pil)
         return img_pil
 
     def __len__(self):
         return len(self.img_id)
 
+
 def get_square_padding(image):
     w, h = image.size
     max_wh = max(w, h)
-    
-    # Calculate total padding needed
     pad_left = (max_wh - w) // 2
     pad_top = (max_wh - h) // 2
-    
-    # Handle odd dimensions by adding remainder to right/bottom
     pad_right = max_wh - w - pad_left
     pad_bottom = max_wh - h - pad_top
-    
     return (pad_left, pad_top, pad_right, pad_bottom)
+
 
 def get_transform(args):
     height = args.height
     width = args.width
     normalize = T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
-    train_transform = T.Compose([
-        # Resize the image to a size where the shorter side is 224
-        # T.RandomCrop((args.crop_size, args.crop_size)),
-        # if padding is not None:
-        # T.Pad(padding, fill = 0, padding_mode = 'constant'),
-        T.Resize((256, 256)),
-        # T.RandomRotation((-5,5)),
-
-        # Center-crop the image to 224x224. This is a common practice
-        # and is often used in models like ResNet and VGG.
-        # T.CenterCrop(size=(height, width)),
-        # T.Pad(10),
-        
-        T.RandomCrop((height, width)),
-        # T.Resize(height),
-        # T.CenterCrop(size=(height, width)),
-        T.RandomHorizontalFlip(),
-        T.ToTensor(),
-        T.RandomErasing(p=0.5, scale=(0.10, 0.25), ratio=(0.3, 3.3), value =0),
-
-        normalize,
-    ])
-
-    valid_transform = T.Compose([
-        # T.RandomCrop((height, width)),
-        # T.Resize(args.crop_size),
-         T.Resize((height, width)),
-        # T.CenterCrop(size=(height, width)),
-        # T.CenterCrop(args.crop_size),
-        # T.Resize(height),
-        T.ToTensor(),
-        normalize
-    ])
-
+    # Check if random erasing augmentation is requested
+    if args.augmentation == 'random_erasing':
+        train_transform = T.Compose([
+            RandomWidthSquareCrop(height, width),            
+            T.Resize((height, width)),           
+            T.RandomHorizontalFlip(),    
+            T.ToTensor(),
+            T.RandomErasing(p=0.5, scale=(0.10, 0.25), ratio=(0.3, 3.3), value=0),
+            normalize,
+        ])
+    else:
+        train_transform = T.Compose([
+            RandomWidthSquareCrop(height, width),            
+            T.Resize((height, width)),           
+            T.RandomHorizontalFlip(),    
+            T.ToTensor(),
+            normalize,
+        ])
+    if args.dataset == 'transient':
+        valid_transform = T.Compose([
+            T.ToTensor(),
+            normalize
+        ])
+    else:
+        valid_transform = T.Compose([
+            T.Resize((height, width)),
+            T.ToTensor(),
+            normalize
+        ])
+    print(f"Using train transform: {train_transform}")
+    print(f"Using valid transform: {valid_transform}")
     return train_transform, valid_transform
 
-def get_unk_mask_indices(num_labels,testing,known_labels,image):
-    if testing:
-        # for consistency across epochs and experiments, seed using hashed image array 
-        # random.seed(hashlib.sha1(np.array(image)).hexdigest())
-        unk_mask_indices = random.sample(range(num_labels), (num_labels-int(known_labels)))
-        # print(unk_mask_indices)
-    else:
-        # sample random number of known labels during training
-        # if known_labels>0:
-        random.seed()
-        num_known = random.randint(int(num_labels*0.72),int(num_labels*0.86))
-        # else:
-        #     num_known = 0
 
-        unk_mask_indices = random.sample(range(num_labels), (num_labels-num_known))
-        # print(unk_mask_indices)
+def get_unk_mask_indices(num_labels, testing, known_labels, image):
+    if testing:
+        unk_mask_indices = random.sample(range(num_labels), (num_labels - int(known_labels)))
+    else:
+        random.seed()
+        num_known = random.randint(int(num_labels * 0.72), int(num_labels * 0.86))
+        unk_mask_indices = random.sample(range(num_labels), (num_labels - num_known))
     return unk_mask_indices
+
+
+
+
+# Resize to target_size height, then take left, center and right square crops.
+def get_aspect_preserving_crops(image, target_size=384):
+    w, h = image.size
+    new_h = target_size
+    new_width = int(w * (target_size / h))
+    
+    resized_img = image.resize((new_width, new_h))
+    w_res, h_res = resized_img.size
+    
+    left = resized_img.crop((0, 0, target_size, target_size))
+    center_x = (w_res - target_size) // 2
+    center = resized_img.crop((center_x, 0, center_x + target_size, target_size))
+    right = resized_img.crop((w_res - target_size, 0, w_res, target_size))
+    
+    return [left, center, right]

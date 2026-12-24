@@ -1,13 +1,11 @@
 import os
-import pickle
 import datetime
 import time
-# from contextlib import contextmanger
 import torch
 from torch.autograd import Variable
 import random
 import numpy as np
-
+import torch.nn.functional as F
 
 def time_str(fmt=None):
     if fmt is None:
@@ -29,8 +27,6 @@ def to_scalar(vt):
     """
     preprocess a 1-length pytorch Variable or Tensor to scalar
     """
-    # if isinstance(vt, Variable):
-    #     return vt.data.cpu().numpy().flatten()[0]
     if torch.is_tensor(vt):
         if vt.dim() == 0:
             return vt.detach().cpu().numpy().flatten().item()
@@ -59,8 +55,6 @@ def select_gpus(gpus):
         print('Using default gpu.')
 
 def may_mkdirs(dir_name):
-    # if not os.cam_path.exists(os.cam_path.dirname(os.cam_path.abspath(fname))):
-    #     os.makedirs(os.cam_path.dirname(os.cam_path.abspath(fname)))
     if not os.path.exists(os.path.abspath(dir_name)):
         os.makedirs(os.path.abspath(dir_name))
 
@@ -191,7 +185,6 @@ class ReDirectSTD(object):
                 if self.f is None:
                     self.f = open(self.file, 'w')
 
-                # print("self.f is not none")
                 # first time self.f is None, second is not None
                 self.f.write(msg)
 
@@ -411,12 +404,6 @@ class data_prefetcher():
     def __init__(self, loader):
         self.loader = iter(loader)
         self.stream = torch.cuda.Stream()
-        # self.mean = torch.tensor([0.485 * 255, 0.456 * 255, 0.406 * 255]).cuda().view(1, 3, 1, 1)
-        # self.std = torch.tensor([0.229 * 255, 0.224 * 255, 0.225 * 255]).cuda().view(1, 3, 1, 1)
-        # With Amp, it isn't necessary to manually convert data to half.
-        # if args.fp16:
-        #     self.mean = self.mean.half()
-        #     self.std = self.std.half()
         self.preload()
 
     def preload(self):
@@ -429,12 +416,7 @@ class data_prefetcher():
         with torch.cuda.stream(self.stream):
             self.next_input = self.next_input.cuda(non_blocking=True)
             self.next_target = self.next_target.cuda(non_blocking=True)
-            # With Amp, it isn't necessary to manually convert data to half.
-            # if args.fp16:
-            #     self.next_input = self.next_input.half()
-            # else:
             self.next_input = self.next_input.float()
-            # self.next_input = self.next_input.sub_(self.mean).div_(self.std)
 
     def next(self):
         torch.cuda.current_stream().wait_stream(self.stream)
@@ -442,3 +424,37 @@ class data_prefetcher():
         target = self.next_target
         self.preload()
         return input, target
+
+
+def get_three_crops_tensor(imgs, target_size=224):
+    """
+    Vectorized extraction of Left, Center, and Right square crops from a batch of wide image tensors.
+    imgs: [B, C, H, W] where W >= H
+    Returns: [B * 3, C, target_size, target_size]
+    """
+    b, c, h, w = imgs.shape
+    
+    # If image is already square or portrait, just repeat and resize
+    if w <= h:
+        resized = F.interpolate(imgs, size=(target_size, target_size), mode='bilinear', align_corners=False)
+        return resized.repeat_interleave(3, dim=0)
+    
+    # Calculate crop coordinates for all images in the batch simultaneously
+    # Left crop: [0 : h]
+    # Center crop: [(w - h) // 2 : (w - h) // 2 + h]
+    # Right crop: [w - h : w]
+    center_start = (w - h) // 2
+    
+    left = imgs[:, :, :, :h]
+    center = imgs[:, :, :, center_start : center_start + h]
+    right = imgs[:, :, :, w - h:]
+    
+    # Concatenate along the batch dimension to form a single [B * 3, C, H, H] tensor
+    # This avoids Python loops and allows a single batched GPU interpolation call
+    crops = torch.cat([left, center, right], dim=0) # Shape: [B * 3, C, H, H]
+    
+    # Efficient batched resize on GPU
+    if h != target_size:
+        crops = F.interpolate(crops, size=(target_size, target_size), mode='bilinear', align_corners=False)
+        
+    return crops

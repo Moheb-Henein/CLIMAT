@@ -1,30 +1,19 @@
 import os
-# os.environ['CUDA_LAUNCH_BLOCKING'] = '3'
 import numpy as np
 import random
 import pickle
 
 from easydict import EasyDict
-from scipy.io import loadmat
 
 np.random.seed(0)
 random.seed(0)
 
 
 import os
-import torch
-from skimage import io, transform
 import numpy as np
-from torch.utils.data import Dataset, DataLoader
 from torchvision import transforms#, utils
 import pickle
-from pdb import set_trace as stop
-from PIL import Image
-import json, string, sys
-import torchvision.transforms.functional as TF
 import random
-import csv
-# from dataloaders.data_utils import get_unk_mask_indices
 import pandas as pd
 
 from sklearn.model_selection import train_test_split
@@ -73,8 +62,6 @@ def generate_data_description(save_dir,columns_to_keep=["path","sunny","clouds",
     """
     labels_df = pd.read_csv(os.path.join(save_dir,'annotations/augmented_annotations.tsv'),sep=',',header=None)
     for i in range(1,len(labels_df.columns)):
-            # print(labels_df .iloc[:,i])
-            # labels_df .iloc[:,i] = labels_df .iloc[:,i].str.split(',').str[0]
             labels_df .iloc[:,i] = pd.to_numeric(labels_df .iloc[:,i], errors='raise', downcast='float')
     labels_df.iloc[:, 1:] = (labels_df.iloc[:, 1:] >= 0.5).astype(int)
     labels_df.columns=["path","dirty","daylight","night","sunrisesunset","dawndusk","sunny","clouds","fog","storm","snow","warm","cold","busy","beautiful",
@@ -99,11 +86,7 @@ def generate_data_description(save_dir,columns_to_keep=["path","sunny","clouds",
     dataset.description = 'TransientAttributes'
     dataset.root = os.path.join(save_dir,'aligned_images/imageAlignedLD') 
 
-    # train_image_name = trainval_labels_df.loc[0:split_idx,'path']
-    # val_image_name = trainval_labels_df.loc[split_idx:,'path']
-    # test_image_name = test_labels_df['path']
     dataset.image_name = labels_df['path'].to_list()
-    # print(len(dataset.image_name))
     dataset.label = labels_df.iloc[:,1:].to_numpy().astype(float)
     # generate stationary column from image paths
     dataset.stationary = [img.split('/')[0] for img in dataset.image_name]
@@ -113,11 +96,8 @@ def generate_data_description(save_dir,columns_to_keep=["path","sunny","clouds",
     # Convert stationary names to indices
     dataset.stationary_idx = np.array([stationary_to_idx[img.split('/')[0]] for img in dataset.image_name]) 
 
-    # assert dataset.label.shape == (10000, 5)
-    # print(stationary_to_idx)
     dataset.attr_name = attributes
     dataset.attributes=attr_words    
-    # dataset.attributes=attr_words   
     dataset.neg_attributes=neg_attr_words
     dataset.expand_pos_attr_words=None
     dataset.expand_neg_attr_words=None

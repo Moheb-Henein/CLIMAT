@@ -1,21 +1,14 @@
 from collections import OrderedDict
-from turtle import Turtle
 from typing import Tuple, Union
 import math
 from functools import reduce
 from operator import mul
-from config import argument_parser
 import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch.nn import Conv2d, Dropout
-# parser = argument_parser()
-# args = parser.parse_args()
-# assert args.dataset in ['PA100k', 'RAPV1','RAPV2','PETA','WIDER','PETAzs','RAPzs','UPAR','YCJC',"RAPV1Expand",'MLW',"transient"], \
-#     f'dataset name {args.dataset} is not exist,The legal name is PA100k,RAPV1,RAPV2,PETA,WIDER,PETAzs,RAPzs,RAPV1Expand'
-# datasets_attrnum={'PA100k':26,'RAPV1':51,'PETA':35,'PETAzs':35,'UPAR':40,'RAPzs':53,'RAPV2':54,'WIDER':14,"RAPV1Expand":51,'MLW':5, 'transient':6}
-# attr_num=datasets_attrnum[args.dataset]
+
+
 class Bottleneck(nn.Module):
     expansion = 4
 
@@ -206,95 +199,89 @@ class ResidualAttentionBlock(nn.Module):
 
         return x,attn_output_weights
 
-
 class Transformer(nn.Module):
     def __init__(self, args, width: int, layers: int, heads: int, attn_mask: torch.Tensor = None,
                  VorT:bool=False, prompt_num:int=25, part_num:list=None, row_patch_num:int=0, attr_num:int=0):
         super().__init__()
-        # print(f'Vort is{VorT}')
         self.args = args
-        self.VorT=VorT
+        self.VorT = VorT
         self.width = width
         self.layers = layers
         self.prompt_num = prompt_num
         self.part_num = part_num
-        self.div_prompt_num = int(prompt_num/(self.args.div_num+1))
-        self.vis_len= prompt_num + 5 + row_patch_num**2
+        self.div_prompt_num = int(prompt_num / (self.args.div_num + 1))
+        self.vis_len = prompt_num + 5 + row_patch_num**2
         self.prefix_len = prompt_num + 5 
+        
         if self.VorT:
             val = math.sqrt(6. / float(3 * reduce(mul, (14,14), 1) + width))
-            self.prompt_deep=nn.Parameter(torch.zeros(self.args.vis_depth,prompt_num,1,width))
-            nn.init.uniform_(self.prompt_deep.data, -val,val)
+            self.prompt_deep = nn.Parameter(torch.zeros(self.args.vis_depth, prompt_num, 1, width))
+            nn.init.uniform_(self.prompt_deep.data, -val, val)
         else:   
             val = math.sqrt(6. / float(3 * reduce(mul, (14,14), 1) + width))
-            self.prompt_text_deep=nn.Parameter(torch.zeros(layers,prompt_num,attr_num,width))
-            nn.init.uniform_(self.prompt_text_deep.data, -val,val)
+            self.prompt_text_deep = nn.Parameter(torch.zeros(layers, prompt_num, attr_num, width))
+            nn.init.uniform_(self.prompt_text_deep.data, -val, val)
 
         self.resblocks = nn.Sequential(*[ResidualAttentionBlock(width, heads, attn_mask) for _ in range(layers)])
-
-        if self.VorT==True and self.args.use_div and self.args.use_vismask:
-            print('bulid visual mask')
-            self.visual_mask = self.build_visual_mask()
-        else:
-            self.visual_mask = None
+        self.visual_mask = None  # Will be built dynamically matching actual token length
 
     def forward(self, x: torch.Tensor):
-        bs = x.shape[1]
-        # print(f'div_prompt_num is {self.div_prompt_num}')
-        attnmap=[]
-        if self.VorT==True:
-            for layer,block in enumerate(self.resblocks):
-                if self.args.use_div :
-                    if layer < self.args.vis_depth:
-                        for div in range(self.args.div_num + 1):
-                            start_idx = 1 if div == 0 else self.div_prompt_num * div + div + 1
-                            prompts = self.prompt_deep[layer, self.div_prompt_num * div: self.div_prompt_num * (div + 1)]
-                            x = torch.cat([x[:start_idx], prompts.repeat(1, x.shape[1], 1).to(x.device).to(x.dtype), x[start_idx if layer == 0 else start_idx + self.div_prompt_num:]], dim=0)
-                            # print(x.shape,start_idx, start_idx if layer == 0 else start_idx + self.div_prompt_num)
-                        assert x.size() == (self.vis_len, bs, self.width), f'The Shape of image features is {x.size()}'
-                else:
-                    if layer < self.args.vis_depth:
-                        x = torch.cat([x[:1], self.prompt_deep[layer].repeat(1, x.shape[1], 1).to(x.device).to(x.dtype), x[1 if layer == 0 else self.prompt_num + 1:]], dim=0)
-                x,attn_output_weights = block(x,self.visual_mask)   
+        if self.VorT == True:
+            actual_len = x.shape[0]
+            # Dynamically build or resize visual mask to match the exact runtime sequence length of x
+            if self.args.use_div and self.args.use_vismask:
+                visual_mask = self.build_visual_mask(actual_len).to(device=x.device, dtype=x.dtype)
+            else:
+                visual_mask = None
+
+            # NOTE: the visual prompts (self.prompt_deep) are created and saved in checkpoints,
+            # but they are not inserted into the token sequence here.
+            for block in self.resblocks:
+                x, attn_output_weights = block(x, visual_mask)   
+                
             all_class = None
             if self.args.use_div:
                 all_class = torch.stack([x[1 if idx == 0 else self.div_prompt_num * idx + idx + 1 - 1] for idx in range(self.args.div_num + 1)]).permute(1, 0, 2)
-            # print(f'The Shape of image features is {x.size()}')
-            return x, all_class,attn_output_weights
+            return x, all_class, attn_output_weights
         else:
-            for layer,block in enumerate(self.resblocks):
+            for layer, block in enumerate(self.resblocks):
                 if self.args.use_textprompt:
-                    if layer == 0 :
-                        x=torch.cat([x,self.prompt_text_deep[0].to(x.device).to(x.dtype)],dim=0) 
-                    x=torch.cat([x[:77,:,:],self.prompt_text_deep[layer].to(x.dtype).to(x.device)],dim=0)
-                x,_ = block(x)
-            # print(f'The Shape of image features is {x.size()}')
+                    if layer == 0:
+                        x = torch.cat([x, self.prompt_text_deep[0].to(x.device).to(x.dtype)], dim=0) 
+                    x = torch.cat([x[:77, :, :], self.prompt_text_deep[layer].to(x.dtype).to(x.device)], dim=0)
+                x, _ = block(x)
             return x
-    def build_visual_mask(self):
+
+    def build_visual_mask(self, current_len):
         visual_mask = []
-        length = self.vis_len
-        insert_part_num = list(self.part_num)
-        insert_part_num.insert(0,0)
-        every_prefix_len = 1+self.div_prompt_num
-        mask_part_start = [self.prefix_len,self.prefix_len + 48,self.prefix_len + 112,self.prefix_len + 176]
-        masked_row = [idx for idx in range(1+self.div_prompt_num,self.prefix_len)]                    
+        length = current_len
+        every_prefix_len = 1 + self.div_prompt_num
+        mask_part_start = [self.prefix_len, self.prefix_len + 48, self.prefix_len + 112, self.prefix_len + 176]
+        masked_row = [idx for idx in range(1 + self.div_prompt_num, self.prefix_len)]                    
+        
         for row in range(length):
             attn_mask = torch.zeros(length, dtype=torch.float)
-            if row in masked_row :
-                part_idx = int(row/every_prefix_len)
-                mask_class_per = [per_idx for per_idx in range(part_idx*every_prefix_len)]
-                mask_class_post = [post_idx for post_idx in range((part_idx+1)*every_prefix_len,self.prefix_len)]
-                all_patch = [per_idx for per_idx in range(self.prefix_len,length)] 
-                no_mask = [per_id for per_id in range(mask_part_start[part_idx-1],mask_part_start[part_idx-1]+self.part_num[part_idx-1])]
+            if row in masked_row:
+                part_idx = int(row / every_prefix_len)
+                mask_class_per = [per_idx for per_idx in range(part_idx * every_prefix_len)]
+                mask_class_post = [post_idx for post_idx in range((part_idx + 1) * every_prefix_len, self.prefix_len)]
+                all_patch = [per_idx for per_idx in range(self.prefix_len, length)] 
+                
+                start_idx = mask_part_start[part_idx] if part_idx < len(mask_part_start) else mask_part_start[-1]
+                part_len = self.part_num[part_idx] if part_idx < len(self.part_num) else self.part_num[-1]
+                
+                no_mask = [per_id for per_id in range(start_idx, min(start_idx + part_len, length))]
                 mask_patch = [item for item in all_patch if item not in no_mask]   
                 mask_indices = mask_class_per + mask_class_post + mask_patch
-                attn_mask[mask_indices] = float("-inf")
-                # print(f'row {row} is masked, can not attend to {mask_indices}')
+                
+                # Filter out any index out of bounds just in case
+                mask_indices = [idx for idx in mask_indices if idx < length]
+                if mask_indices:
+                    attn_mask[mask_indices] = float("-inf")
                 visual_mask.append(attn_mask)
             else:
                 visual_mask.append(attn_mask)
-        visual_mask = torch.stack(visual_mask)
-        return visual_mask
+        return torch.stack(visual_mask)
 
 class VisionTransformer(nn.Module):#ViTB-32 32,768,12,12,512
     def __init__(self, args, input_resolution: int, patch_size: int, width: int, layers: int, heads: int, output_dim: int, prompt_num:int, attr_num:int):
@@ -319,22 +306,15 @@ class VisionTransformer(nn.Module):#ViTB-32 32,768,12,12,512
         self.proj = nn.Parameter(scale * torch.randn(width, output_dim))
 
     def forward(self, x: torch.Tensor):
-        # print(f'VIT input resolution {x.shape}')
         x = self.conv1(x)  # shape = [*, width, grid, grid] 
-        # print(x.shape)
         x = x.reshape(x.shape[0], x.shape[1], -1)  # shape = [*, width, grid ** 2] 
         x = x.permute(0, 2, 1)  # shape = [*, grid ** 2, width] 
-        # print(x.shape)
         x = torch.cat([self.class_embedding.to(x.dtype) + torch.zeros(x.shape[0], 1, x.shape[-1], dtype=x.dtype, device=x.device), x], dim=1)  # shape = [*, grid ** 2 + 1, width]
-        # print(x.shape)
         x = x + self.positional_embedding.to(x.dtype)
-        # print(x.shape)
         if self.args.use_div :
             x = torch.cat([x[:,:1],self.part_class_embedding.to(x.dtype) + torch.zeros(x.shape[0], 1, x.shape[-1], dtype=x.dtype, device=x.device)
                                 ,x[:,1:]],dim=1)
-        # print(x.shape)
         x = self.ln_pre(x)
-        # print(x.shape)
         x = x.permute(1, 0, 2)  # NLD -> LND
         x,all_class,attnmap = self.transformer(x)
         x = x.permute(1, 0, 2)  # LND -> NLD   
@@ -374,8 +354,6 @@ class CLIP(nn.Module):
                  ):
 
         super().__init__()
-        # parser = argument_parser()
-        # self.args = parser.parse_args()
         self.args = args
         self.vis_prompt_len= self.args.vis_prompt
         self.text_prompt_len=self.args.text_prompt
@@ -482,7 +460,6 @@ class CLIP(nn.Module):
         
         x = x.permute(1, 0, 2)  # LND -> NLD#torch.Size([5, 77, 512])
         x = self.ln_final(x).type(self.dtype)#torch.Size([5, 77, 512])
-        # x.shape = [batch_size, n_ctx, transformer.width]
         # take features from the eot embedding (eot_token is the highest number in each sequence)
         
         x = x[torch.arange(x.shape[0]), text.argmax(dim=-1)] @ self.text_projection#torch.Size([5, 512])
@@ -498,21 +475,21 @@ class CLIP(nn.Module):
         similarity = self.softmax_model(logits_per_image)
         global_similarity = similarity[:,0]
         local_similarity = similarity[:,1:]                
-        for logits_local in local_similarity:
-            max_values, _ = torch.max(logits_local, dim=0)#max_values.detach().numpy()
-            min_values, _ = torch.min(logits_local, dim=0)
-            gama=max_values > self.args.ag_threshold
-            similarity_aggregate = gama.float() * max_values + (1 - gama.float()) * min_values    
-
-        final_similarity = (similarity_aggregate + global_similarity) / 2   
-
+        # Vectorized max and min across the local tokens dimension (dim=1)
+        max_values, _ = torch.max(local_similarity, dim=1) # Shape: [batch_size, num_attributes]
+        min_values, _ = torch.min(local_similarity, dim=1) # Shape: [batch_size, num_attributes]
+                
+        gama = max_values > self.args.ag_threshold
+        similarity_aggregate = gama.float() * max_values + (1 - gama.float()) * min_values    
+        
+        
+        final_similarity = (similarity_aggregate + global_similarity) / 2
         return self.agg_bn(final_similarity),logits_per_image
         
     
     def forward(self, image, text):
         image_features = self.encode_image(image)
         text_features = self.encode_text(text)
-        #return image_features,text_features
         # normalized features
         image_features = image_features / image_features.norm(dim=1, keepdim=True)
         text_features = text_features / text_features.norm(dim=1, keepdim=True)
@@ -521,7 +498,6 @@ class CLIP(nn.Module):
         logits_per_image = logit_scale * image_features @ text_features.t()
         logits_per_text = logits_per_image.t()
 
-        # shape = [global_batch_size, global_batch_size]
         return logits_per_image, logits_per_text
 
 

@@ -6,7 +6,6 @@ from models.vit import *
 class TransformerClassifier(nn.Module):
     def __init__(self, args, clip_model, attr_num, attributes, dim=768, pretrain_path='jx_vit_base_p16_224-80ecf9dd.pth'):
         super().__init__()
-        super().__init__()
         self.args = args
         self.attr_num = attr_num
         self.word_embed = nn.Linear(clip_model.visual.output_dim, dim)
@@ -18,35 +17,45 @@ class TransformerClassifier(nn.Module):
         self.dim = dim
         self.text = clip.tokenize(attributes).to("cuda")
         self.bn = nn.BatchNorm1d(self.attr_num)
-        fusion_len = self.attr_num + 257 + args.vis_prompt
-        if not args.use_mm_former :
-            print('Without MM-former, Using MLP Instead')
-            self.linear_layer = nn.Linear(fusion_len, self.attr_num)
+        
+        # Fused sequence = attr_num text tokens + 261 image tokens (1 class + 4 region + 256 patch)
+        self.fusion_len = self.attr_num + 261 
+        
+        if not args.use_mm_former:
+            print('Without MM-former, Using Linear Projection Instead')
+            self.linear_layer = nn.Linear(self.fusion_len, self.attr_num)
         else:
             self.blocks = vit.blocks[-args.mm_layers:]
-    def forward(self,imgs,clip_model):
+
+    def forward(self, imgs, clip_model):
         mm_attenmap = []
-        b_s=imgs.shape[0]
-        clip_image_features,all_class,attenmap=clip_model.visual(imgs.type(clip_model.dtype))
+        b_s = imgs.shape[0]
+        clip_image_features, all_class, attenmap = clip_model.visual(imgs.type(clip_model.dtype))
         text_features = clip_model.encode_text(self.text).to("cuda").float()
+        
         if self.args.use_div:
-            final_similarity,logits_per_image = clip_model.forward_aggregate(all_class,text_features)
-        else : 
+            final_similarity, logits_per_image = clip_model.forward_aggregate(all_class, text_features)
+        else: 
             final_similarity = None
+            
         textual_features = self.word_embed(text_features).expand(b_s, self.attr_num, self.dim)
+        
+        # x: [batch, attr_num + image tokens, dim]
         x = torch.cat([textual_features, self.visual_embed(clip_image_features.float())], dim=1)
+        
         if self.args.use_mm_former:
             for blk in self.blocks:
                 x, attn = blk(x)
                 mm_attenmap.append(attn)
-        else :# using linear layer fusion
-            x = x.permute(0, 2, 1)
-            x= self.linear_layer(x)
-            x = x.permute(0, 2, 1)
+        else:
+            # To apply a linear layer across the sequence token dimension [Batch, Dim, Tokens]:
+            x = x.permute(0, 2, 1)  # [batch, dim, tokens]
+            
+            x = self.linear_layer(x)  # Shape becomes [Batch, dim, attr_num] if matching dimensions
+            x = x.permute(0, 2, 1)    # Shape: [Batch, attr_num, dim]
             
         x = self.norm(x)
         logits = torch.cat([self.weight_layer[i](x[:, i, :]) for i in range(self.attr_num)], dim=1)
         bn_logits = self.bn(logits)
         
-        
-        return bn_logits,final_similarity,mm_attenmap
+        return bn_logits, final_similarity, mm_attenmap

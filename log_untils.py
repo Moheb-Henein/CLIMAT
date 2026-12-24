@@ -98,14 +98,12 @@ class HideAndSeek(object):
         mask_num = int(numw * numh * self.ratio)
         mask_patch = np.random.choice(np.arange(numw * numh), mask_num, replace=False)
         mask_w, mask_h = mask_patch % numh, mask_patch // numh
-        # img.save('test1.png')
         draw = ImageDraw.Draw(img)
         for mw, mh in zip(mask_w, mask_h):
             draw.rectangle((mw * self.psz, 
                             mh * self.psz,
                             (mw + 1) * self.psz,
                             (mh + 1) * self.psz), fill="black")
-        # img.save('test2.png')
         return img
 
 def load_pretrained_weights(model, pretrained_weights, checkpoint_key, model_name, patch_size):
@@ -203,7 +201,6 @@ def restart_from_checkpoint(ckp_path, run_variables=None, **kwargs):
 
     # key is what to look for in the checkpoint file
     # value is the object to load
-    # example: {'state_dict': model}
     for key, value in kwargs.items():
         if key == 'student':
             key='model'
@@ -747,9 +744,7 @@ class MultiCropWrapper(nn.Module):
             decoding_features,loss,out_mask= self.backbone(inp_x, **kwargs)
             start_idx = end_idx
         # Run the head forward on the concatenated features.
-        #print(type(output))
 
-        #output_cls,output_pach = self.head(output)
         return decoding_features,loss,out_mask
 
 
