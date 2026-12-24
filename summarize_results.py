@@ -49,6 +49,7 @@ def main():
             saved = np.load(os.path.join(os.path.dirname(path), "test_predictions.npz"))
             row = metrics(saved["target"], saved["probability"], dataset)
             assert abs(row["CF1"] - result["CF1"]) < 1e-9 and abs(row["OF1"] - result["OF1"]) < 1e-9, path
+            row["mAP"] = result["mAP"]
             groups[variant].append(row)
             print(f"\n{dataset} {variant}, seed {seed}: best epoch {result['best_epoch']} of {result['epochs_run']}, "
                   f"validation CF1 {result['valid_cf1']:.4f}, mAP {result['mAP']:.4f}")
@@ -58,8 +59,10 @@ def main():
         for variant, rows in groups.items():
             if len(rows) > 1:
                 print(f"\n{dataset} {variant}: mean ± sample standard deviation over {len(rows)} seeds")
-                keys = AGGREGATES + [f"{label} F1" for label in classes]
-                print("  " + "  ".join(f"{key} {np.mean([r[key] for r in rows]):.4f} ± {np.std([r[key] for r in rows], ddof=1):.4f}" for key in keys))
+                show = lambda key: "{:.4f} ± {:.4f}".format(np.mean([r[key] for r in rows]), np.std([r[key] for r in rows], ddof=1))
+                print("  " + "  ".join(f"{key} {show(key)}" for key in AGGREGATES + ["mAP"]))
+                for label in classes:
+                    print(f"  {label:7s}" + "  ".join(f"{name} {show(f'{label} {name}')}" for name in ("P", "R", "F1")))
 
 
 if __name__ == "__main__":
