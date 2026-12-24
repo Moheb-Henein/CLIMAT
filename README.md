@@ -1,204 +1,118 @@
-# CLIMAT: CLIP-based Localized Intercorrelated Multilabel Atmospheric Transformer
+# CLIMAT
 
-<div align="center">
- 
- **Vision-Language Model for Multi-Label Weather and Attribute Classification**
- 
- ------
- 
-</div>
+**CLIP-based Localized Intercorrelated Multilabel Atmospheric Transformer**: multi-label weather recognition from outdoor images.
 
-## Overview
+CLIMAT adapts a frozen CLIP ViT-L/14 with learnable prompts. Region tokens each look at one horizontal band of the image, text prompts adapt the label descriptions, and a small Transformer fuses both before one classifier per label.
 
-CLIMAT is a vision-language model for multi-label weather and attribute recognition. It leverages CLIP (Contrastive Language-Image Pre-training) combined with prompt tuning and transformer-based fusion to accurately classify multiple weather conditions and environmental attributes from images. The model achieves state-of-the-art performance on transient weather recognition and multi-label attribute prediction tasks.
+| Part | What it does |
+|:--|:--|
+| Visual prompts | 50 learnable tokens, added once before the first layer of the image encoder |
+| Region-aware attention | 4 horizontal regions, each with its own class token and prompts, limited to its own band. Neighboring bands share two patch rows |
+| Text prompts | 16 learnable tokens per label in every layer of the text encoder |
+| Fusion Transformer | The last two blocks of an ImageNet ViT-B/16 over text and image tokens |
+| Training objective | Classification loss + 0.5 × the same loss on the image-text similarity |
 
-## Model weights
+About 2.6% of the parameters are trained.
 
-Download the trained model [[**weights**](https://drive.google.com/drive/folders/1ssEzBSuPi32BpNvbcx32K1X61Dek7agk?usp=drive_link
-)] place it under the main directory in folder weights
+## Setup
 
-## Jupyter Notebooks
+Tested with Python 3.12, PyTorch 2.10 and an NVIDIA RTX A6000. Training at batch size 128 needs about 30 GB of GPU memory.
 
-This repository includes several analytical and visualization notebooks for understanding model behavior and dataset characteristics:
-
-### 1. **Attention Visualization.ipynb**
-Visualizes and compares attention mechanisms across the model. Specifically compares:
-- **Region-aware attention**: Attention patterns with spatial constraints
-- **Standard attention**: Full transformer attention without restrictions
-
-This notebook is useful for understanding how the model focuses on different image regions when making predictions.
-
-**Key visualizations:**
-- Side-by-side comparison of region-aware vs standard attention heatmaps
-- Attention rollout across transformer layers
-- Attribute-specific attention maps at 224×224 resolution
-
-### 2. **test_error_analysis_transient.ipynb**
-Comprehensive error analysis on the transient weather dataset. Evaluates model predictions across multiple weather classes with class-specific thresholds (0.42-0.51).
-
-**Analysis includes:**
-- Scatter plots showing prediction distributions with quadrant labeling (TP/TN/FP/FN)
-- Residual analysis comparing predicted vs actual values
-- Individual error case visualization with error type annotations
-- Comprehensive 4×6 grid (rows: error types, columns: weather classes)
-
-**Outputs:** Identifies systematic prediction errors and class-specific failure modes.
-
-### 3. **test_error_analysis_mlw.ipynb**
-Error analysis specific to the multi-label weather (MLW) dataset. Provides similar analysis framework as the transient dataset but applied to different weather attribute combinations.
-
-### 4. **mlw_dataset_visualization.ipynb**
-Exploratory data analysis of the multi-label weather dataset focusing on:
-- **Conditional probabilities**: P(Y|X) for all weather attribute pairs
-- **Co-occurrence patterns**: Which weather conditions frequently appear together
-- **Label dependencies**: Statistical relationships between weather labels
-
-**Key findings:** Reveals weather attribute correlations and dependency structures useful for understanding label relationships.
-
-### 5. **transient_dataset_visualization.ipynb**
-Visualization of the transient weather dataset organized by monitoring stations. Displays:
-- Images organized in a 3×5 grid (3 monitoring stations × 5 samples per station)
-- Weather condition labels overlaid on images
-- Binary weather classifications (Sunny, Cloudy, Foggy, Snowy, Moist, Rainy)
-
-**Purpose:** Provides qualitative understanding of dataset diversity across different geographical stations and weather conditions.
-
-## Datasets
-
-### Transient Weather Recognition Dataset
-
-The transient weather dataset contains images captured across multiple monitoring stations with weather attribute labels.
-
-**Citation and Download:**
-- Paper: Laffont, Pierre-Yves, et al. "Transient attributes for high-level understanding and editing of outdoor scenes." ACM Transactions on graphics (TOG) 33.4 (2014): 1-11.
-- Access: http://transattr.cs.brown.edu/
-- Location in repo: `dataset/transient/`
-
-### Multi-Label Weather (MLW) Recognition Dataset
-
-The MLW dataset is designed for multi-label weather classification with complex label dependencies and co-occurrence patterns.
-
-**Citation and Download:**
-- Paper: Zhao, Bin, et al. "A CNN–RNN architecture for multi-label weather recognition." Neurocomputing 322 (2018): 47-57.
-- Access: https://github.com/wzgwzg/Multi-Label-Weather-Recognition
-- Location in repo: `dataset/MLW/`
-
-## Requirements
-
-```
-Python 3.9.16
-PyTorch 1.12.1+
-torchvision 0.13.1+
-PIL (Pillow)
-NumPy
-Pandas
-Matplotlib
-SciPy
-OpenCV
-ftfy
-regex
-```
-* The pre-trained weight file is needed:
-  [[**jx_vit_base_p16_224-80ecf9dd.pth**](https://github.com/rwightman/pytorch-image-models/releases/download/v0.1-vitjx/jx_vit_base_p16_224-80ecf9dd.pth)] Download it and place it under the main directory
-
-### Installation
-
-# Install dependencies
+```bash
 pip install -r requirements.txt
-
-## Usage
-We use single RTX A6000 48G GPU for training and evaluation.
-
-### Training
-
-```bash
-python train.py <DATASET> [--options]
+wget https://github.com/rwightman/pytorch-image-models/releases/download/v0.1-vitjx/jx_vit_base_p16_224-80ecf9dd.pth
 ```
 
-Example:
-```bash
-python train.py transient --use_textprompt --use_div --use_vismask --use_GL --use_mm_former --mm_layers 2
+Keep the ViT file in the main folder. CLIP downloads its own weights on first use.
+
+## Data
+
+| Dataset | Labels | Train / val / test | Source |
+|:--|:--|:--|:--|
+| Transient Attributes | sunny, cloudy, foggy, snowy, moist, rainy (and "other" when none applies) | 5,850 / 976 / 1,745 | [Laffont et al., 2014](http://transattr.cs.brown.edu/) |
+| Multi-Label Weather (MLW) | sunny, cloudy, foggy, rainy, snowy | 7,004 / 996 / 2,000 | [Zhao et al., 2018](https://github.com/wzgwzg/Multi-Label-Weather-Recognition) |
+
+```
+dataset/
+├── transient/
+│   ├── aligned_images/imageAlignedLD/
+│   └── transient_reg.pkl          # labels and splits
+└── MLW/
+    ├── imgs/
+    └── mlw.pkl                    # labels and splits
 ```
 
-### Testing
+## Training
+
+The defaults are the paper's settings for each dataset.
 
 ```bash
-python test_example.py <DATASET> --checkpoint --dir <checkpoint_dir> [--options]
+python train.py transient --seed 42 --experiment_name my_run
+python train.py MLW --seed 42 --experiment_name my_run
 ```
 
-### Configuration Parameters
+Each run writes the log, `best_model.pth` (trained weights only), `results.json` and the test predictions to `logs/<dataset>/<experiment_name>/`. The checkpoint with the best validation CF1 is tested once, at a threshold of 0.5.
 
-| Parameter | Description |
-|:----------|:-----------|
-| `use_div` | Use regional splits for spatial attention |
-| `use_vismask` | Use visual mask for region-aware attention |
-| `use_GL` | Use global localized image text aggregation |
-| `use_textprompt` | Use text prompt tuning |
-| `use_mm_former` | Use multimodal Transformer for feature fusion |
-| `vis_prompt` | Number of visual prompts |
-| `text_prompt` | Number of text prompts |
-| `mm_layers` | Number of Transformer layers|
+To train every configuration in the paper with seeds 42, 123 and 605, then print the tables:
 
+```bash
+python run_paper_experiments.py --gpus 0 1
+python summarize_results.py
+```
 
-## Model Architecture
+### Ablations
 
-CLIMAT combines:
-- **CLIP backbone**: Pre-trained vision-language model for feature extraction
-- **Prompt tuning**: Learnable prompt vectors for efficient adaptation
-- **Multimodal Transformer**: Fusion of visual and textual features
-- **Region-aware attention**: Spatial constraints for focused classification
+| Variant | Options |
+|:--|:--|
+| Without text prompts | `--no-use_textprompt` |
+| Without the region-aware module | `--no-use_div --no-use_vismask` |
+| Linear head instead of the fusion Transformer | `--no-use_mm_former` |
+| Number of regions | `--div_num 2` (also 3, 5, 8, 16) |
 
-MM-former trainable params: 1193490 || prompt trainable params: 1398797
-trainable params: 2592287 || all params: 444378400 || trainable%: 0.583351260997
-The model achieves efficient fine-tuning by only adjusting ~0.6% of parameters (prompts and classification heads) while keeping the CLIP encoder and fusion Transformer fixed.
+## Testing
 
-## Notebooks Execution Guide
+Use the same options as in training:
 
-To run the analytical notebooks:
+```bash
+python test.py transient --experiment_name my_run
+```
 
-1. **Prepare data**: Ensure datasets are downloaded and placed in `dataset/` directory
-2. **Train/evaluate model**: Run `train.py` to generate predictions and checkpoints
-3. **Open notebooks**: Launch Jupyter Lab/Notebook
-   ```bash
-   jupyter lab
-   ```
-4. **Run**: Execute notebooks for full analysis:
-   - `mlw_dataset_visualization.ipynb` (understand dataset structure)
-   - `transient_dataset_visualization.ipynb` (visualize samples)
-   - `test_error_analysis.ipynb` (evaluate predictions)
-   - `Attention Visualization.ipynb` (analyze model mechanisms)
+## Main options
 
-## Reproducibility
+Run `python train.py --help` for the full list.
 
-All notebooks use fixed random seeds (`random_state=42`) for reproducible results:
-- Dataset sampling
-- Attention visualization rollout computation
+| Option | Transient | MLW | Meaning |
+|:--|:--|:--|:--|
+| `--lr`, `--weight_decay` | 5e-4, 0.05 | 5e-4, 0.005 | Fusion Transformer and classifiers |
+| `--clip_lr`, `--clip_weight_decay` | 1e-4, 0.01 | 1e-3, 0.005 | Prompts and region tokens |
+| `--loss_type` | Boundary-weighted Smooth L1 | Asymmetric loss (ASL) | Classification loss |
+| `--loss_params` | 0.5, 3.0, 0.15, 0.15 | 1.5, 1.0 | Threshold, alpha, sigma, beta; or gamma-, gamma+ |
+| `--batchsize`, `--epoch`, `--early_stop` | 128, 100, 15 | 128, 100, 15 | |
+| `--vis_prompt`, `--text_prompt` | 50, 16 | 50, 16 | Number of prompts |
+| `--div_num`, `--overlap_row` | 4, 2 | 4, 2 | Regions, and patch rows shared by neighbors |
+| `--mm_layers` | 2 | 2 | Fusion Transformer layers |
+| `--alpha` | 0.5 | 0.5 | Weight of the alignment loss |
 
-<!-- ## Citation
+## Checks
 
-If you use CLIMAT in your research, please cite:
+`python tests/test_method.py` verifies the region mask for every number of regions, that all prompts are trained and change the output, that each ablation changes one part only, and that the losses equal the paper's equations.
 
-```bibtex
-@article{climat2024,
-  title={Climate/Weather Attribute Recognition via CLIP-based Vision-Language Fusion},
-  author={[Your Author Names]},
-  journal={[Your Journal]},
-  year={2024}
-}
-``` -->
+## Baselines
 
-## Foundation
+```bash
+python clip_zeroshot.py transient        # CLIP without training
+python clip_linear_probe.py transient    # frozen CLIP and a linear classifier
+python clip_coop_train.py transient      # CoOp prompt learning
+```
 
-This repository builds upon the [PromptPAR](https://github.com/Event-AHU/OpenPAR) framework for pedestrian attribute recognition. The region-aware prompt tuning technique and multimodal fusion architecture from PromptPAR have been adapted for weather and climate attribute recognition tasks.
+## Notebooks
 
-**PromptPAR Attribution:**
-- Original paper: Wang, Xiao, et al. "Pedestrian attribute recognition via CLIP-based prompt vision-language fusion." IEEE Transactions on Circuits and Systems for Video Technology 35.1 (2024): 148-161.
-- Authors: Xiao Wang, Jiandong Jin, Chenglong Li*, Jin Tang, Cheng Zhang, Wei Wang
-- Repository: https://github.com/Event-AHU/OpenPAR
+| Notebook | Content |
+|:--|:--|
+| `transient_dataset_visualization.ipynb`, `mlw_dataset_visualization.ipynb` | Samples, label frequencies and co-occurrence |
+| `test_error_analysis_transient.ipynb`, `test_error_analysis_mlw.ipynb` | Test errors per class |
+| `Attention Visualization.ipynb` | Fusion attention maps with and without regions |
 
-## Acknowledgments
+## Licence and acknowledgments
 
-- [OpenAI CLIP](https://github.com/openai/CLIP) - Vision-language pre-training foundation
-- [PromptPAR](https://github.com/Event-AHU/OpenPAR) - Region-aware prompt tuning approach
-- Dataset contributors and institutional partners
-
+CLIMAT is released under the [MIT licence](LICENSE). It builds on [PromptPAR / OpenPAR](https://github.com/Event-AHU/OpenPAR), [OpenAI CLIP](https://github.com/openai/CLIP) and [pytorch-image-models](https://github.com/huggingface/pytorch-image-models). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for their licences. The datasets keep their own terms.
