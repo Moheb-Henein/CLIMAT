@@ -2,10 +2,30 @@ import time
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 import log_untils
 from tools.utils import AverageMeter, to_scalar
 
 scaler = torch.amp.GradScaler('cuda')
+
+
+def compute_losses(logits, similarity, target, criterion, args):
+    """Returns (total, classification, alignment) losses in full precision.
+
+    Losses defined on probabilities get sigmoid(logits); losses that apply the sigmoid themselves
+    get the logits, so that it is never applied twice.
+    """
+    takes_logits = getattr(criterion, 'takes_logits', isinstance(criterion, torch.nn.BCEWithLogitsLoss))
+    logits = logits.float()
+    classification = criterion(logits if takes_logits else torch.sigmoid(logits), target)
+    if not args.use_GL or similarity is None:
+        return classification, classification, None
+    similarity = similarity.float()
+    if args.align_loss == 'bce':
+        alignment = F.binary_cross_entropy_with_logits(similarity, target)
+    else:
+        alignment = criterion(similarity, target)
+    return classification + args.alpha * alignment, classification, alignment
 
 
 def batch_trainer(epoch, model, clip_model, train_loader, criterion, optimizer, prompt_optimizer, args):
@@ -25,18 +45,12 @@ def batch_trainer(epoch, model, clip_model, train_loader, criterion, optimizer, 
         with torch.amp.autocast('cuda', dtype=torch.float16, enabled=True):
             train_logits, final_similarity, _ = model(imgs, clip_model=clip_model)
         train_probs = torch.sigmoid(train_logits).float()
-        if args.use_GL :
-            classifier_loss = criterion(train_probs, gt_label)
-            clip_loss = criterion(final_similarity, gt_label)
-            with torch.amp.autocast('cuda', dtype=torch.float16, enabled=True):
-                train_loss =  classifier_loss + args.alpha * clip_loss
-            train_loss =  classifier_loss + args.alpha * clip_loss
-        else :
-            with torch.amp.autocast('cuda', dtype=torch.float16, enabled=True):
-                train_loss = criterion(train_probs, gt_label).float()
-            
-        
+        train_loss, classifier_loss, clip_loss = compute_losses(train_logits, final_similarity, gt_label, criterion, args)
+
         scaler.scale(train_loss).backward()
+        # Gradients must be unscaled before they are clipped, or the limit shrinks with the loss scale.
+        scaler.unscale_(optimizer)
+        scaler.unscale_(prompt_optimizer)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0)
         torch.nn.utils.clip_grad_norm_(clip_model.parameters(), 10.0)
         scaler.step(optimizer)
@@ -48,7 +62,7 @@ def batch_trainer(epoch, model, clip_model, train_loader, criterion, optimizer, 
         preds_probs.append(train_probs.detach().cpu().numpy())
 
         metric_logger.update(train_loss=train_loss.item())
-        if args.use_GL :
+        if clip_loss is not None:
             metric_logger.update(classifier_loss=classifier_loss.item())
             metric_logger.update(clip_loss=clip_loss.item())        
         metric_logger.update(prompt_lr=prompt_lr)
@@ -93,33 +107,22 @@ def valid_trainer(model, clip_model, valid_loader, criterion, args, attn_map=Fal
                 # Reshape back and average probabilities across the 3 TTA crops: [B, Num_Classes]
                 valid_probs = valid_probs.view(b, num_crops, -1).mean(dim=1)
                 
-                # For loss computation, use the center crop logits (index 1) or mean logits
+                # The loss is reported for the center crop (index 1)
                 center_logits = valid_logits.view(b, num_crops, -1)[:, 1, :]
-                if args.use_div and final_similarity is not None:
-                    # If final_similarity also has crops, handle or slice similarly
-                    center_sim = final_similarity.view(b, num_crops, -1)[:, 1, :] if final_similarity.dim() == 2 else final_similarity
-                    classifier_loss = criterion(center_logits, gt_label)
-                    clip_loss = criterion(center_sim, gt_label)
-                    valid_loss = classifier_loss + 0.5 * clip_loss
-                else:
-                    valid_loss = criterion(center_logits, gt_label)
+                center_sim = None if final_similarity is None else final_similarity.view(b, num_crops, -1)[:, 1, :]
+                valid_loss = compute_losses(center_logits, center_sim, gt_label, criterion, args)[0]
             else:
                 # Standard single-image evaluation fallback: [B, C, H, W]
                 imgs = imgs.cuda()
                 valid_logits, final_similarity, attns = model(imgs, clip_model=clip_model)
                 valid_probs = torch.sigmoid(valid_logits)
                 
-                if args.use_div and final_similarity is not None:
-                    classifier_loss = criterion(valid_logits, gt_label)
-                    clip_loss = criterion(final_similarity, gt_label)
-                    valid_loss = classifier_loss + 0.5 * clip_loss
-                else:
-                    valid_loss = criterion(valid_logits, gt_label)
-            
-            # Safely accumulate attention maps if returned
-            if attns and len(attns) > 0:
+                valid_loss = compute_losses(valid_logits, final_similarity, gt_label, criterion, args)[0]
+
+            # Keep the fusion attention maps only on request: they are large
+            if attn_map and len(attns) > 0:
                 accumulated_attn1.append(attns[0].detach().cpu())
-            if attns and len(attns) > 1:
+            if attn_map and len(attns) > 1:
                 accumulated_attn2.append(attns[1].detach().cpu())
                 
             preds_probs.append(valid_probs.detach().cpu().numpy())

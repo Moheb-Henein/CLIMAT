@@ -7,7 +7,7 @@ import torch.optim as optim
 from torch.utils.data import DataLoader
 import torch.nn.functional as F
 
-from config import argument_parser
+from config import baseline_parser
 from dataset.AttrDataset import MultiModalAttrDataset, get_transform
 from tools.function import get_pedestrian_metrics
 from tools.utils import AverageMeter, time_str, ReDirectSTD, set_seed
@@ -70,7 +70,7 @@ def batch_trainer(epoch, model, clip_model, train_loader, criterion, optimizer, 
         gt_label_loss[gt_label_loss == -1] = 0
 
         with torch.no_grad():
-            image_features, _, _ = clip_model.encode_image(imgs.type(clip_model.dtype))
+            image_features = clip_model.encode_image(imgs.type(clip_model.dtype))[0]
             image_features = image_features.float()
             if image_features.ndim == 3:
                 image_features = image_features[:, 0, :]
@@ -128,7 +128,7 @@ def valid_trainer(model, clip_model, valid_loader, criterion, args):
                 imgs = F.interpolate(imgs, size=(224, 224), mode="bicubic", align_corners=False)
 
             with torch.no_grad():
-                image_features, _, _ = clip_model.encode_image(imgs.type(clip_model.dtype))
+                image_features = clip_model.encode_image(imgs.type(clip_model.dtype))[0]
                 image_features = image_features.float()
 
                 if image_features.ndim == 3:
@@ -284,7 +284,7 @@ def main(args):
     print('*' * 70)
 
 if __name__ == '__main__':
-    parser = argument_parser()
+    parser = baseline_parser()
     parser.add_argument('--test_only', action='store_true', help='Skip training and evaluate existing checkpoint')
     args = parser.parse_args()
     main(args)

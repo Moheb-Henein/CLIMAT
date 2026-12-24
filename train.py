@@ -1,3 +1,4 @@
+import json
 import os
 import pprint
 from collections import OrderedDict
@@ -11,7 +12,7 @@ from dataset.AttrDataset import MultiModalAttrDataset, get_transform
 from loss.CE_loss import *
 from models.base_block import *
 from tools.function import get_pedestrian_metrics, count_parameters
-from tools.utils import time_str, ReDirectSTD, set_seed
+from tools.utils import time_str, ReDirectSTD, set_seed, trained_state, load_trained_state, code_version
 from solver.scheduler_factory import create_scheduler, make_scheduler
 import torch.optim as optim
 from clip import clip
@@ -20,18 +21,49 @@ import gc
 
 device = "cuda"
 
+def build_criterion(args, pos_weights=None):
+    params = args.loss_params
+    if args.loss_type == 'ASL':
+        return AsymmetricLoss(gamma_neg=params[0], gamma_pos=params[1], reduction='mean')
+    if args.loss_type == 'MSE':
+        return MSELoss()
+    if args.loss_type == 'Huber':
+        return torch.nn.SmoothL1Loss()
+    class_weights = pos_weights if args.class_weights else None
+    boundary = dict(threshold=params[0], alpha=params[1], sigma=params[2])
+    if args.loss_type == 'BoundaryWeightedMSE':
+        return BoundaryWeightedMSELoss(**boundary)
+    if args.loss_type == 'BoundaryWeightedSmoothL1Loss':
+        return BoundaryWeightedSmoothL1Loss(**boundary, beta=args.smooth_l1_beta)
+    if args.loss_type == 'BoundaryWeightedClassWeightedLoss':
+        return BoundaryWeightedClassWeightedLoss(**boundary, beta=params[3], class_weights=class_weights,
+                                                 smooth_l1_beta=args.smooth_l1_beta)
+    if args.loss_type == 'BoundaryWeightedBCEClassWeightedLoss':
+        return BoundaryWeightedBCEClassWeightedLoss(**boundary, class_weights=class_weights)
+    raise ValueError(f"Unsupported loss type: {args.loss_type}")
+
+
+def set_trainable(module, names):
+    """Freeze everything except parameters whose name contains one of `names`; return the trained ones."""
+    for name, param in module.named_parameters():
+        param.requires_grad = any(key in name for key in names)
+    return [param for param in module.parameters() if param.requires_grad]
+
+
 def main(args):
     set_seed(args.seed)
     
     log_dir = os.path.join('logs', args.dataset, args.experiment_name)
-    if not os.path.exists(log_dir):
-        os.makedirs(log_dir)
+    if os.path.exists(os.path.join(log_dir, 'best_model.pth')):
+        raise FileExistsError(f'{log_dir} already holds a trained model. Choose another --experiment_name.')
+    os.makedirs(log_dir, exist_ok=True)
         
     stdout_file = os.path.join(log_dir, f'stdout_{time_str()}.txt')
     if args.redirector:
         ReDirectSTD(stdout_file, 'stdout', False)
 
     pprint.pprint(OrderedDict(args.__dict__))
+    print(f'Code version: {code_version()}')
     print('-' * 60)
     
     start_time = time_str()
@@ -77,41 +109,10 @@ def main(args):
     if torch.cuda.is_available():
         model = model.cuda()
         
-    mm_params = []
-    for name, param in model.named_parameters():
-        if any(keyword in name for keyword in args.mmformer_update_parameters):
-            mm_params += [{"params": [param], "lr": args.lr, "weight_decay": args.weight_decay}]
-            param.requires_grad = True
-        else:
-            param.requires_grad = False
+    mm_params = set_trainable(model, args.mmformer_update_parameters)
+    clip_params = set_trainable(clip_model, args.clip_update_parameters)
 
-    clip_params = []
-    for name, param in clip_model.named_parameters():
-        if any(keyword in name for keyword in args.clip_update_parameters):
-            clip_params += [{"params": [param], "lr": args.clip_lr, "weight_decay": args.clip_weight_decay}]
-            param.requires_grad = True
-        else:
-            param.requires_grad = False
-
-    pos_weights = train_set.pos_weights.to(device)
-
-    if args.loss_type == 'ASL':
-        criterion = AsymmetricLoss(gamma_neg=args.loss_params[0], gamma_pos=args.loss_params[1], disable_torch_grad_focal_loss=True)
-    elif args.loss_type == 'MSE':
-        criterion = MSELoss()
-    elif args.loss_type == 'Huber':
-        criterion = torch.nn.SmoothL1Loss()
-    elif args.loss_type == 'BoundaryWeightedMSE':   
-        criterion = BoundaryWeightedMSELoss(threshold=float(args.loss_params[0]), alpha=float(args.loss_params[1]), sigma=float(args.loss_params[2]))
-    elif args.loss_type == 'BoundaryWeightedSmoothL1Loss':
-        criterion = BoundaryWeightedSmoothL1Loss(threshold=float(args.loss_params[0]), alpha=float(args.loss_params[1]), sigma=float(args.loss_params[2]), beta=float(args.loss_params[3]))
-    elif args.loss_type == 'BoundaryWeightedClassWeightedLoss':
-        criterion = BoundaryWeightedClassWeightedLoss(threshold=float(args.loss_params[0]), alpha=float(args.loss_params[1]), sigma=float(args.loss_params[2]), beta=float(args.loss_params[3]), class_weights=pos_weights)
-    elif args.loss_type == 'BoundaryWeightedBCEClassWeightedLoss':
-        criterion = BoundaryWeightedBCEClassWeightedLoss(threshold=float(args.loss_params[0]), alpha=float(args.loss_params[1]), sigma=float(args.loss_params[2]), class_weights=pos_weights)
-    else:
-        raise ValueError(f"Unsupported loss type: {args.loss_type}")
-    
+    criterion = build_criterion(args, train_set.pos_weights.to(device))
     epoch_num = args.epoch                            
     count_parameters(model, clip_model, args.mmformer_update_parameters, args.clip_update_parameters)
             
@@ -140,7 +141,7 @@ def main(args):
 
 def trainer(epoch, model, clip_model, train_loader, valid_loader, criterion, optimizer, scheduler, prompt_scheduler, prompt_optimizer, args, path, test_loader):
     other_class = False
-    max_ma, max_acc, max_f1 = 0, 0, 0
+    best_cf1 = 0
     best_epoch = 0
     
     # Early stopping tracking variables
@@ -179,30 +180,29 @@ def trainer(epoch, model, clip_model, train_loader, valid_loader, criterion, opt
             
         valid_result = get_pedestrian_metrics(valid_gt, valid_probs, thresholds, other_class)
         print(f'Epoch {i} | train_loss:{train_loss:.4f} | valid_loss:{valid_loss:.4f} | '
-              f'ma: {valid_result.ma:.4f}, F1: {valid_result.instance_f1:.4f}')
+              f'CF1: {valid_result.cf1:.4f}, OF1: {valid_result.of1:.4f}')
                                    
-        # Track improvements based on macro-accuracy (ma)
+        # Checkpoints are chosen by class-averaged F1 (CF1) on the validation split
         current_score = valid_result.cf1
         
-        if current_score > max_ma + min_delta:
-            max_ma = current_score
-            max_acc = max(max_acc, valid_result.instance_acc)
-            max_f1 = max(max_f1, valid_result.cf1)
+        if current_score > best_cf1 + min_delta:
+            best_cf1 = current_score
             best_epoch = i
             epochs_no_improve = 0  # Reset patience counter
             
-            print(f'New best model found at epoch {i} (ma: {current_score:.4f}), saving model...')
+            print(f'New best model found at epoch {i} (validation CF1: {current_score:.4f}), saving model...')
             torch.save({
                 'epoch': i,
-                'optimizer': optimizer.state_dict(),
+                'args': vars(args),
+                'code_version': code_version(),
                 'model_state_dict': model.state_dict(),
-                'clip_model': clip_model.state_dict(),
-                'result': valid_result,
-                'thresholds': thresholds
+                'clip_model': trained_state(clip_model),
+                'valid_cf1': float(current_score),
+                'thresholds': thresholds.tolist()
             }, os.path.join(path, "best_model.pth"))
         else:
             epochs_no_improve += 1
-            print(f'No improvement for {epochs_no_improve}/{args.early_stop} epoch(s). Best ma: {max_ma:.4f}')
+            print(f'No improvement for {epochs_no_improve}/{args.early_stop} epoch(s). Best validation CF1: {best_cf1:.4f}')
 
         # Check Early Termination Condition
         if args.early_stop >0:
@@ -219,9 +219,9 @@ def trainer(epoch, model, clip_model, train_loader, valid_loader, criterion, opt
     gc.collect()  # Run garbage collection to free up memory
     best_model_path = os.path.join(path, "best_model.pth")
     if os.path.exists(best_model_path):
-        checkpoint = torch.load(best_model_path, weights_only=False)
+        checkpoint = torch.load(best_model_path, weights_only=True)
         model.load_state_dict(checkpoint['model_state_dict'])
-        clip_model.load_state_dict(checkpoint['clip_model'])
+        load_trained_state(clip_model, checkpoint['clip_model'])
         
         test_loss, test_gt, test_probs = valid_trainer(
             model=model,
@@ -240,13 +240,13 @@ def trainer(epoch, model, clip_model, train_loader, valid_loader, criterion, opt
               f'Acc: {test_result.instance_acc:.4f}, Prec: {test_result.instance_prec:.4f}, Rec: {test_result.instance_recall:.4f}, F1: {test_result.instance_f1:.4f}')
         print('*' * 70)
 
-        # Display the results if 0.5 threshold is used
-        thresholds_fixed = np.full(test_gt.shape[1], 0.5)
-        test_result_fixed = get_pedestrian_metrics(test_gt, test_probs, thresholds_fixed, other_class)
-        print(f'FINAL TEST RESULTS FOR BEST MODEL (Epoch {best_epoch}) with Fixed 0.5 Threshold:')
-        print(f'test_loss: {test_loss:.4f}\n'
-              f'ma: {test_result_fixed.ma:.4f}, pos_recall: {np.mean(test_result_fixed.label_pos_recall):.4f}, neg_recall: {np.mean(test_result_fixed.label_neg_recall):.4f}\n'
-              f'Acc: {test_result_fixed.instance_acc:.4f}, Prec: {test_result_fixed.instance_prec:.4f}, Rec: {test_result_fixed.instance_recall:.4f}, F1: {test_result_fixed.instance_f1:.4f}')
+        np.savez_compressed(os.path.join(path, 'test_predictions.npz'), target=test_gt, probability=test_probs)
+        summary = {'best_epoch': best_epoch, 'epochs_run': i, 'valid_cf1': float(best_cf1),
+                   'mAP': test_result.map, 'CF1': test_result.cf1, 'OF1': test_result.of1,
+                   'label_f1': np.asarray(test_result.label_f1).tolist(), 'args': vars(args),
+                   'code_version': checkpoint['code_version']}
+        with open(os.path.join(path, 'results.json'), 'w') as file:
+            json.dump(summary, file, indent=2, default=float)
 
 
 if __name__ == '__main__':

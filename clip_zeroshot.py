@@ -5,7 +5,7 @@ from torch.utils.data import DataLoader
 import torch.nn.functional as F
 
 from clip import clip
-from config import argument_parser
+from config import baseline_parser
 from dataset.AttrDataset import MultiModalAttrDataset, get_transform
 from tools.function import get_pedestrian_metrics
 from tools.utils import ReDirectSTD, set_seed, time_str
@@ -73,7 +73,7 @@ def main(args):
                 # Flatten batch and crop dimensions: [B * num_crops, C, H, W]
                 imgs_flat = imgs.view(-1, c, h, w)
                 
-                image_features, _, _ = clip_model.encode_image(imgs_flat.type(clip_model.dtype))
+                image_features = clip_model.encode_image(imgs_flat.type(clip_model.dtype))[0]
                 image_features = image_features.float()
                 if image_features.ndim == 3:
                     image_features = image_features[:, 0, :]
@@ -97,7 +97,7 @@ def main(args):
                 if imgs.shape[-2:] != (224, 224):
                     imgs = F.interpolate(imgs, size=(224, 224), mode="bicubic", align_corners=False)
 
-                image_features, _, _ = clip_model.encode_image(imgs.type(clip_model.dtype))
+                image_features = clip_model.encode_image(imgs.type(clip_model.dtype))[0]
                 image_features = image_features.float()
                 if image_features.ndim == 3:
                     image_features = image_features[:, 0, :]
@@ -121,6 +121,6 @@ def main(args):
     print('*'*70)
 
 if __name__ == '__main__':
-    parser = argument_parser()
+    parser = baseline_parser()
     args = parser.parse_args()
     main(args)

@@ -9,27 +9,15 @@ import torchvision.transforms as T
 
 class RandomWidthSquareCrop:
     """
-    Crops an image and resizes it to target dimensions (default 224x224).
-    - Landscape / Square: Keeps full height (h) and randomly crops along the width.
-    - Portrait: Keeps the full image.
+    Keeps the full height and takes a square crop at a random horizontal position.
+    Square and portrait images are kept whole.
     """
-    def __init__(self, height=224, width=224):
-        self.target_height = height
-        self.target_width = width
-
     def __call__(self, img):
         w, h = img.size
         
-        if w == h:
-            img = T.RandomCrop((self.target_height, self.target_width))(img)
-        elif w > h:
-            crop_w = h
-            max_left = w - crop_w
-            left = random.randint(0, max_left) if max_left > 0 else 0
-            img = img.crop((left, 0, left + crop_w, h))
-        else:
-            # Portrait: Keep full image
-            pass 
+        if w > h:
+            left = random.randint(0, w - h)
+            img = img.crop((left, 0, left + h, h))
         return img
 
 class CenterWidthSquareCrop:
@@ -186,24 +174,18 @@ def get_transform(args):
     height = args.height
     width = args.width
     normalize = T.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
-    # Check if random erasing augmentation is requested
-    if args.augmentation == 'random_erasing':
-        train_transform = T.Compose([
-            RandomWidthSquareCrop(height, width),            
-            T.Resize((height, width)),           
-            T.RandomHorizontalFlip(),    
-            T.ToTensor(),
-            T.RandomErasing(p=0.5, scale=(0.10, 0.25), ratio=(0.3, 3.3), value=0),
-            normalize,
-        ])
+    if args.dataset == 'transient':
+        crop = [RandomWidthSquareCrop(), T.Resize((height, width))]
     else:
-        train_transform = T.Compose([
-            RandomWidthSquareCrop(height, width),            
-            T.Resize((height, width)),           
-            T.RandomHorizontalFlip(),    
-            T.ToTensor(),
-            normalize,
-        ])
+        crop = [T.Resize((args.crop_size, args.crop_size)), T.RandomCrop((height, width))]
+    erasing = [T.RandomErasing(p=0.5, scale=(0.10, 0.25), ratio=(0.3, 3.3), value=0)]
+    train_transform = T.Compose([
+        *crop,
+        T.RandomHorizontalFlip(),
+        T.ToTensor(),
+        *(erasing if args.augmentation == 'random_erasing' else []),
+        normalize,
+    ])
     if args.dataset == 'transient':
         valid_transform = T.Compose([
             T.ToTensor(),

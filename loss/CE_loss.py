@@ -47,8 +47,11 @@ class ClassWiseAsymmetricLoss(nn.Module):
         return loss.mean()
     
 class AsymmetricLoss(nn.Module):
-    def __init__(self, gamma_neg=4, gamma_pos=1, clip=0.05, eps=1e-6, disable_torch_grad_focal_loss=True):
+    takes_logits = True
+
+    def __init__(self, gamma_neg=4, gamma_pos=1, clip=0.05, eps=1e-6, disable_torch_grad_focal_loss=True, reduction="sum"):
         super(AsymmetricLoss, self).__init__()
+        self.reduction = reduction
 
         self.gamma_neg = gamma_neg
         self.gamma_pos = gamma_pos
@@ -92,8 +95,8 @@ class AsymmetricLoss(nn.Module):
                 torch.set_grad_enabled(True)
             loss *= one_sided_w
 
-        return -loss.sum()
-    
+        return -loss.mean() if self.reduction == "mean" else -loss.sum()
+
 class CEL_Sigmoid(nn.Module):
     def __init__(self, sample_weight=None, size_average=True, attr_idx=None,loss_labels=False):
         super(CEL_Sigmoid, self).__init__()
@@ -212,9 +215,10 @@ class BoundaryWeightedSmoothL1Loss(nn.Module):
         return weighted_loss.mean()
 
 class BoundaryWeightedClassWeightedLoss(nn.Module):
-    """Custom loss with dual peaks at 0.3 and 0.7 to protect boundary-adjacent samples."""
-    def __init__(self, class_weights=None, threshold=0.5, alpha=3.0, sigma=0.15, beta=0.15):
+    """Smooth L1 on probabilities, weighted by two peaks at threshold - beta and threshold + beta."""
+    def __init__(self, class_weights=None, threshold=0.5, alpha=3.0, sigma=0.15, beta=0.15, smooth_l1_beta=1.0):
         super().__init__()
+        self.smooth_l1_beta = smooth_l1_beta
         if class_weights is not None:
             if isinstance(class_weights, torch.Tensor):
                 weights_tensor = class_weights.clone().detach()
@@ -230,9 +234,8 @@ class BoundaryWeightedClassWeightedLoss(nn.Module):
         self.threshold = threshold
 
     def forward(self, preds, targets):
-        base_loss = F.smooth_l1_loss(preds, targets, beta=self.beta, reduction='none')
-        
-        # Dual peaks centered at 0.3 and 0.7 (0.2 away from the 0.5 decision threshold)
+        base_loss = F.smooth_l1_loss(preds, targets, beta=self.smooth_l1_beta, reduction='none')
+
         weight_left = torch.exp(-((targets - (self.threshold - self.beta)) ** 2) / (2 * (self.sigma ** 2)))
         weight_right = torch.exp(-((targets - (self.threshold + self.beta)) ** 2) / (2 * (self.sigma ** 2)))
         
@@ -245,6 +248,8 @@ class BoundaryWeightedClassWeightedLoss(nn.Module):
         return weighted_loss.mean()
 
 class BoundaryWeightedBCEClassWeightedLoss(nn.Module):
+    takes_logits = True
+
     def __init__(self, class_weights=None, threshold=0.5, alpha=3.0, sigma=0.15):
         super().__init__()
         if class_weights is not None:

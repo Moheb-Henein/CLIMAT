@@ -173,7 +173,7 @@ class QuickGELU(nn.Module):
 
 
 class ResidualAttentionBlock(nn.Module):
-    def __init__(self, d_model: int, n_head: int, attn_mask: torch.Tensor = None):
+    def __init__(self, d_model: int, n_head: int):
         super().__init__()
         self.attn = nn.MultiheadAttention(d_model, n_head)
         self.ln_1 = LayerNorm(d_model)
@@ -183,147 +183,185 @@ class ResidualAttentionBlock(nn.Module):
             ("c_proj", nn.Linear(d_model * 4, d_model))
         ]))
         self.ln_2 = LayerNorm(d_model)
-        self.attn_mask = attn_mask
-    def attention(self, x: torch.Tensor,visual_mask: torch.Tensor = None):
 
-        self.attn_mask = self.attn_mask.to(dtype=x.dtype, device=x.device) if self.attn_mask is not None else None
-        if visual_mask is not None:
-            self.attn_mask = visual_mask.to(dtype=x.dtype, device=x.device) 
-        return self.attn(x, x, x, need_weights=True, attn_mask=self.attn_mask)
-    
-    def forward(self, x: torch.Tensor, visual_mask: torch.Tensor = None):
-        
-        attn_output, attn_output_weights = self.attention(self.ln_1(x),visual_mask)
-        x = x + attn_output
+    def forward(self, x: torch.Tensor, attn_mask: torch.Tensor = None):
+        y = self.ln_1(x)
+        if attn_mask is not None:
+            attn_mask = attn_mask.to(dtype=y.dtype, device=y.device)
+        x = x + self.attn(y, y, y, need_weights=False, attn_mask=attn_mask)[0]
         x = x + self.mlp(self.ln_2(x))
+        return x
 
-        return x,attn_output_weights
 
-class Transformer(nn.Module):
-    def __init__(self, args, width: int, layers: int, heads: int, attn_mask: torch.Tensor = None,
-                 VorT:bool=False, prompt_num:int=25, part_num:list=None, row_patch_num:int=0, attr_num:int=0):
+def prompt_init_bound(width):
+    """Uniform bound used by Visual Prompt Tuning for prompt initialisation."""
+    return math.sqrt(6. / float(3 * reduce(mul, (14, 14), 1) + width))
+
+
+class RegionLayout:
+    """Token positions of the visual sequence, and the region attention mask built from them.
+
+    Order: [CLS_G, P_G, CLS_R1, P_R1, ..., CLS_Rn, P_Rn, patches]. Every region gets
+    floor(prompt_num / (div_num + 1)) prompts and the global set gets the rest, so the total is
+    always prompt_num. Without regions, all prompts belong to the global set.
+    """
+
+    def __init__(self, grid: int, prompt_num: int, div_num: int = 0, overlap_row: int = 0):
+        per_region = prompt_num // (div_num + 1)
+        self.grid = grid
+        self.prompt_counts = [prompt_num - div_num * per_region] + [per_region] * div_num
+        self.class_pos, self.prompt_pos = [], []
+        pos = 0
+        for count in self.prompt_counts:
+            self.class_pos.append(pos)
+            self.prompt_pos.append(list(range(pos + 1, pos + 1 + count)))
+            pos += 1 + count
+        self.patch_start = pos
+        self.length = pos + grid ** 2
+
+        # Horizontal bands with row counts as equal as possible, optionally widened at inner edges.
+        edges = [round(i * grid / div_num) for i in range(div_num + 1)] if div_num else []
+        half = overlap_row // 2
+        self.bands = [(max(edges[i] - half, 0), min(edges[i + 1] + half, grid)) for i in range(div_num)]
+
+    def region_tokens(self, region):
+        """Positions of the class token and prompts of region 0..div_num-1."""
+        return [self.class_pos[region + 1]] + self.prompt_pos[region + 1]
+
+    def band_patches(self, region):
+        first, last = self.bands[region]
+        return list(range(self.patch_start + first * self.grid, self.patch_start + last * self.grid))
+
+    def attention_mask(self):
+        """Additive mask: a region's tokens see only themselves and their own band of patches."""
+        mask = torch.zeros(self.length, self.length)
+        for region in range(len(self.bands)):
+            rows = self.region_tokens(region)
+            blocked = torch.ones(self.length, dtype=torch.bool)
+            blocked[rows + self.band_patches(region)] = False
+            for row in rows:
+                mask[row, blocked] = float("-inf")
+        return mask
+
+
+class VisualTransformer(nn.Module):
+    """CLIP image encoder blocks with visual prompts inserted before the first layer (VPT-shallow)."""
+
+    def __init__(self, args, width: int, layers: int, heads: int, grid: int):
         super().__init__()
         self.args = args
-        self.VorT = VorT
         self.width = width
         self.layers = layers
-        self.prompt_num = prompt_num
-        self.part_num = part_num
-        self.div_prompt_num = int(prompt_num / (self.args.div_num + 1))
-        self.vis_len = prompt_num + 5 + row_patch_num**2
-        self.prefix_len = prompt_num + 5 
-        
-        if self.VorT:
-            val = math.sqrt(6. / float(3 * reduce(mul, (14,14), 1) + width))
-            self.prompt_deep = nn.Parameter(torch.zeros(self.args.vis_depth, prompt_num, 1, width))
-            nn.init.uniform_(self.prompt_deep.data, -val, val)
-        else:   
-            val = math.sqrt(6. / float(3 * reduce(mul, (14,14), 1) + width))
-            self.prompt_text_deep = nn.Parameter(torch.zeros(layers, prompt_num, attr_num, width))
-            nn.init.uniform_(self.prompt_text_deep.data, -val, val)
+        self.prompt_num = args.vis_prompt
+        self.layout = RegionLayout(grid, self.prompt_num, args.div_num if args.use_div else 0, args.overlap_row)
+        bound = prompt_init_bound(width)
+        self.prompt_deep = nn.Parameter(torch.empty(1, self.prompt_num, 1, width).uniform_(-bound, bound))
+        self.resblocks = nn.Sequential(*[ResidualAttentionBlock(width, heads) for _ in range(layers)])
+        mask = self.layout.attention_mask() if args.use_div and args.use_vismask else None
+        self.register_buffer("region_mask", mask, persistent=False)
 
-        self.resblocks = nn.Sequential(*[ResidualAttentionBlock(width, heads, attn_mask) for _ in range(layers)])
-        self.visual_mask = None  # Will be built dynamically matching actual token length
+    def insert_prompts(self, x):
+        """[classes, patches] -> [CLS_G, P_G, CLS_R1, P_R1, ..., patches]"""
+        prompts = self.prompt_deep[0].to(x.dtype).expand(-1, x.shape[1], -1)
+        parts, used = [], 0
+        for idx, count in enumerate(self.layout.prompt_counts):
+            parts += [x[idx:idx + 1], prompts[used:used + count]]
+            used += count
+        return torch.cat(parts + [x[len(self.layout.prompt_counts):]], dim=0)
 
     def forward(self, x: torch.Tensor):
-        if self.VorT == True:
-            actual_len = x.shape[0]
-            # Dynamically build or resize visual mask to match the exact runtime sequence length of x
-            if self.args.use_div and self.args.use_vismask:
-                visual_mask = self.build_visual_mask(actual_len).to(device=x.device, dtype=x.dtype)
-            else:
-                visual_mask = None
+        layout, mask = self.layout, self.region_mask
+        class_pos = layout.class_pos
+        x = self.insert_prompts(x)
+        assert x.shape[0] == layout.length, f"expected {layout.length} visual tokens, got {x.shape[0]}"
 
-            # NOTE: the visual prompts (self.prompt_deep) are created and saved in checkpoints,
-            # but they are not inserted into the token sequence here.
-            for block in self.resblocks:
-                x, attn_output_weights = block(x, visual_mask)   
-                
-            all_class = None
-            if self.args.use_div:
-                all_class = torch.stack([x[1 if idx == 0 else self.div_prompt_num * idx + idx + 1 - 1] for idx in range(self.args.div_num + 1)]).permute(1, 0, 2)
-            return x, all_class, attn_output_weights
-        else:
-            for layer, block in enumerate(self.resblocks):
-                if self.args.use_textprompt:
-                    if layer == 0:
-                        x = torch.cat([x, self.prompt_text_deep[0].to(x.device).to(x.dtype)], dim=0) 
-                    x = torch.cat([x[:77, :, :], self.prompt_text_deep[layer].to(x.dtype).to(x.device)], dim=0)
-                x, _ = block(x)
-            return x
+        for layer, block in enumerate(self.resblocks):
+            x = block(x, mask)
+            if layer == 0 and self.args.vis_prompt_output == "discard":
+                keep = layout.class_pos + list(range(layout.patch_start, layout.length))
+                x = x[keep]
+                mask = mask[keep][:, keep] if mask is not None else None
+                class_pos = list(range(len(layout.class_pos)))
+        return x, x[class_pos].permute(1, 0, 2)
 
-    def build_visual_mask(self, current_len):
-        visual_mask = []
-        length = current_len
-        every_prefix_len = 1 + self.div_prompt_num
-        mask_part_start = [self.prefix_len, self.prefix_len + 48, self.prefix_len + 112, self.prefix_len + 176]
-        masked_row = [idx for idx in range(1 + self.div_prompt_num, self.prefix_len)]                    
-        
-        for row in range(length):
-            attn_mask = torch.zeros(length, dtype=torch.float)
-            if row in masked_row:
-                part_idx = int(row / every_prefix_len)
-                mask_class_per = [per_idx for per_idx in range(part_idx * every_prefix_len)]
-                mask_class_post = [post_idx for post_idx in range((part_idx + 1) * every_prefix_len, self.prefix_len)]
-                all_patch = [per_idx for per_idx in range(self.prefix_len, length)] 
-                
-                start_idx = mask_part_start[part_idx] if part_idx < len(mask_part_start) else mask_part_start[-1]
-                part_len = self.part_num[part_idx] if part_idx < len(self.part_num) else self.part_num[-1]
-                
-                no_mask = [per_id for per_id in range(start_idx, min(start_idx + part_len, length))]
-                mask_patch = [item for item in all_patch if item not in no_mask]   
-                mask_indices = mask_class_per + mask_class_post + mask_patch
-                
-                # Filter out any index out of bounds just in case
-                mask_indices = [idx for idx in mask_indices if idx < length]
-                if mask_indices:
-                    attn_mask[mask_indices] = float("-inf")
-                visual_mask.append(attn_mask)
-            else:
-                visual_mask.append(attn_mask)
-        return torch.stack(visual_mask)
 
-class VisionTransformer(nn.Module):#ViTB-32 32,768,12,12,512
-    def __init__(self, args, input_resolution: int, patch_size: int, width: int, layers: int, heads: int, output_dim: int, prompt_num:int, attr_num:int):
+class TextTransformer(nn.Module):
+    """CLIP text encoder blocks with separate learnable prompts per label in every layer (deep prompts).
+
+    The prompts sit after the text tokens. Their outputs are discarded and replaced at each layer.
+    CLIP's text attention is causal and the text feature is read at the end-of-text token, so that
+    token has to be allowed to attend to the prompts; otherwise they cannot affect the feature.
+    """
+
+    def __init__(self, args, width: int, layers: int, heads: int, context_length: int, attr_num: int):
+        super().__init__()
+        self.args = args
+        self.width = width
+        self.layers = layers
+        self.heads = heads
+        self.context_length = context_length
+        self.prompt_num = args.text_prompt if args.use_textprompt else 0
+        bound = prompt_init_bound(width)
+        self.prompt_text_deep = nn.Parameter(
+            torch.empty(layers, self.prompt_num, attr_num, width).uniform_(-bound, bound))
+        self.resblocks = nn.Sequential(*[ResidualAttentionBlock(width, heads) for _ in range(layers)])
+
+    def attention_mask(self, eot=None, device=None):
+        length = self.context_length + self.prompt_num
+        mask = torch.full((length, length), float("-inf"), device=device).triu_(1)
+        if self.prompt_num == 0 or eot is None or not self.args.text_prompt_visible:
+            return mask
+        mask = mask.repeat(len(eot), 1, 1)
+        mask[torch.arange(len(eot), device=device), eot, self.context_length:] = 0
+        return mask.repeat_interleave(self.heads, dim=0)
+
+    def forward(self, x: torch.Tensor, eot: torch.Tensor = None):
+        mask = self.attention_mask(eot, x.device)
+        for layer, block in enumerate(self.resblocks):
+            if self.prompt_num:
+                x = torch.cat([x[:self.context_length], self.prompt_text_deep[layer].to(x.dtype)], dim=0)
+            x = block(x, mask)
+        return x
+
+
+class VisionTransformer(nn.Module):
+    def __init__(self, args, input_resolution: int, patch_size: int, width: int, layers: int, heads: int, output_dim: int):
         super().__init__()
         self.args = args
         self.input_resolution = input_resolution
         self.output_dim = output_dim
         self.conv1 = nn.Conv2d(in_channels=3, out_channels=width, kernel_size=patch_size, stride=patch_size, bias=False)
         scale = width ** -0.5
+        grid = input_resolution // patch_size
         self.class_embedding = nn.Parameter(scale * torch.randn(width))
-        self.positional_embedding = nn.Parameter(scale * torch.randn((input_resolution // patch_size) ** 2 + 1, width))
+        self.positional_embedding = nn.Parameter(scale * torch.randn(grid ** 2 + 1, width))
         self.ln_pre = LayerNorm(width)
-        row_patch_num = (input_resolution // patch_size)
-        
-        base_part_row_num = int(row_patch_num // self.args.div_num) + int(self.args.overlap_row // 2)#假设div_num为4 则part_row_num = [5,6,6,5] 0-4 3-8 7-12 11-15
-        self.part_row_num = [base_part_row_num+int(self.args.overlap_row//2) if row!=0 and row!=self.args.div_num-1 else base_part_row_num for row in range(self.args.div_num)]
-        self.part_num = [part_row * row_patch_num for part_row in self.part_row_num] # 80个token
-        if args.use_div :
-            self.part_class_embedding = nn.Parameter(scale * torch.randn((self.args.div_num,width)))
-        self.transformer = Transformer(args=args, width=width, layers=layers, heads=heads,VorT=True,prompt_num=prompt_num,part_num=self.part_num,row_patch_num=row_patch_num,attr_num=attr_num)#24层
+        if args.use_div:
+            self.part_class_embedding = nn.Parameter(torch.zeros(args.div_num, width))
+        self.transformer = VisualTransformer(args, width, layers, heads, grid)
         self.ln_post = LayerNorm(width)
         self.proj = nn.Parameter(scale * torch.randn(width, output_dim))
 
+    def init_region_classes(self):
+        """Start every region class token from CLIP's own class token (with its position embedding)."""
+        if self.args.use_div:
+            with torch.no_grad():
+                self.part_class_embedding.copy_(self.class_embedding + self.positional_embedding[0])
+
     def forward(self, x: torch.Tensor):
-        x = self.conv1(x)  # shape = [*, width, grid, grid] 
-        x = x.reshape(x.shape[0], x.shape[1], -1)  # shape = [*, width, grid ** 2] 
-        x = x.permute(0, 2, 1)  # shape = [*, grid ** 2, width] 
-        x = torch.cat([self.class_embedding.to(x.dtype) + torch.zeros(x.shape[0], 1, x.shape[-1], dtype=x.dtype, device=x.device), x], dim=1)  # shape = [*, grid ** 2 + 1, width]
+        x = self.conv1(x)  # [batch, width, grid, grid]
+        x = x.flatten(2).permute(0, 2, 1)  # [batch, grid ** 2, width]
+        x = torch.cat([self.class_embedding.to(x.dtype).expand(x.shape[0], 1, -1), x], dim=1)
         x = x + self.positional_embedding.to(x.dtype)
-        if self.args.use_div :
-            x = torch.cat([x[:,:1],self.part_class_embedding.to(x.dtype) + torch.zeros(x.shape[0], 1, x.shape[-1], dtype=x.dtype, device=x.device)
-                                ,x[:,1:]],dim=1)
+        if self.args.use_div:
+            regions = self.part_class_embedding.to(x.dtype).expand(x.shape[0], -1, -1)
+            x = torch.cat([x[:, :1], regions, x[:, 1:]], dim=1)
         x = self.ln_pre(x)
-        x = x.permute(1, 0, 2)  # NLD -> LND
-        x,all_class,attnmap = self.transformer(x)
-        x = x.permute(1, 0, 2)  # LND -> NLD   
-        if self.proj is not None:
-            x = x @ self.proj
-            if all_class is not None:
-                all_class = all_class @ self.proj
-        return x,all_class,attnmap
-    
+        x, all_class = self.transformer(x.permute(1, 0, 2))
+        x = x.permute(1, 0, 2)
+        return x @ self.proj, all_class @ self.proj
+
+
 class SoftmaxWithTemperature(nn.Module):
     def __init__(self, initial_temperature=1.0):
         super(SoftmaxWithTemperature, self).__init__()
@@ -355,8 +393,6 @@ class CLIP(nn.Module):
 
         super().__init__()
         self.args = args
-        self.vis_prompt_len= self.args.vis_prompt
-        self.text_prompt_len=self.args.text_prompt
         self.context_length = context_length
         if args.use_GL :
             self.softmax_model = SoftmaxWithTemperature()
@@ -381,21 +417,11 @@ class CLIP(nn.Module):
                 width=vision_width,
                 layers=vision_layers,
                 heads=vision_heads,
-                output_dim=embed_dim,
-                prompt_num=self.vis_prompt_len,
-                attr_num=attr_num
+                output_dim=embed_dim
             )
         
-        self.text_prompt_len=self.text_prompt_len if args.use_textprompt else 0
-        self.transformer = Transformer(
-            args=args,
-            width=transformer_width,
-            layers=transformer_layers,
-            heads=transformer_heads,
-            attn_mask=self.build_attention_mask(),
-            prompt_num=self.text_prompt_len,
-            attr_num=attr_num
-        )
+        self.transformer = TextTransformer(args, transformer_width, transformer_layers, transformer_heads,
+                                           context_length, attr_num)
 
         self.vocab_size = vocab_size
         self.token_embedding = nn.Embedding(vocab_size, transformer_width)
@@ -436,14 +462,6 @@ class CLIP(nn.Module):
         if self.text_projection is not None:
             nn.init.normal_(self.text_projection, std=self.transformer.width ** -0.5)
 
-    def build_attention_mask(self):
-        # lazily create causal attention mask, with full attention between the vision tokens
-        # pytorch uses additive attention mask; fill with -inf
-        mask = torch.empty(self.context_length+self.text_prompt_len, self.context_length+self.text_prompt_len)
-        mask.fill_(float("-inf"))
-        mask.triu_(1)  # zero out the lower diagonal
-        return mask
-
     @property
     def dtype(self):
         return self.visual.conv1.weight.dtype
@@ -456,7 +474,7 @@ class CLIP(nn.Module):
         x = x + self.positional_embedding.type(self.dtype)
         
         x = x.permute(1, 0, 2)  # NLD -> LND
-        x = self.transformer(x)#(77,5,512)
+        x = self.transformer(x, eot=text.argmax(dim=-1))
         
         x = x.permute(1, 0, 2)  # LND -> NLD#torch.Size([5, 77, 512])
         x = self.ln_final(x).type(self.dtype)#torch.Size([5, 77, 512])
@@ -474,6 +492,8 @@ class CLIP(nn.Module):
         
         similarity = self.softmax_model(logits_per_image)
         global_similarity = similarity[:,0]
+        if similarity.shape[1] == 1:  # no regions: only the global class token is aligned
+            return self.agg_bn(global_similarity), logits_per_image
         local_similarity = similarity[:,1:]                
         # Vectorized max and min across the local tokens dimension (dim=1)
         max_values, _ = torch.max(local_similarity, dim=1) # Shape: [batch_size, num_attributes]
@@ -560,4 +580,6 @@ def build_model(state_dict: dict, args, attr_num) -> CLIP:
             del state_dict[key]
     convert_weights(model)
     model.load_state_dict(state_dict,strict=False)
+    if vit:
+        model.visual.init_region_classes()
     return model.eval()

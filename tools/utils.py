@@ -458,3 +458,30 @@ def get_three_crops_tensor(imgs, target_size=224):
         crops = F.interpolate(crops, size=(target_size, target_size), mode='bilinear', align_corners=False)
         
     return crops
+
+def trained_state(module):
+    """Trained parameters and buffers only. Frozen CLIP weights are public and are not saved again."""
+    trained = {name for name, param in module.named_parameters() if param.requires_grad}
+    parameters = {name for name, _ in module.named_parameters()}
+    return {name: value for name, value in module.state_dict().items() if name in trained or name not in parameters}
+
+
+def load_trained_state(module, state):
+    """Load a checkpoint made with trained_state. Missing entries must be frozen parameters."""
+    missing, unexpected = module.load_state_dict(state, strict=False)
+    trainable = {name for name, param in module.named_parameters() if param.requires_grad}
+    lost = [name for name in missing if name in trainable]
+    if unexpected or lost:
+        raise RuntimeError(f"Checkpoint does not match this model. Unexpected: {unexpected[:5]}, missing: {lost[:5]}")
+
+
+def code_version():
+    """Commit of the running code, marked when files differ from it."""
+    import subprocess
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        run = lambda *cmd: subprocess.run(["git", "-C", root, *cmd], capture_output=True, text=True, check=True).stdout
+        changed = run("status", "--porcelain", "--untracked-files=no").strip()
+        return run("rev-parse", "HEAD").strip() + (" with uncommitted changes" if changed else "")
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"

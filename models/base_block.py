@@ -18,11 +18,13 @@ class TransformerClassifier(nn.Module):
         self.text = clip.tokenize(attributes).to("cuda")
         self.bn = nn.BatchNorm1d(self.attr_num)
         
-        # Fused sequence = attr_num text tokens + 261 image tokens (1 class + 4 region + 256 patch)
-        self.fusion_len = self.attr_num + 261 
-        
+        # Fused sequence = text tokens + every image token (class, region, prompt and patch tokens)
+        layout = clip_model.visual.transformer.layout
+        kept = len(layout.class_pos) + layout.grid ** 2 if args.vis_prompt_output == 'discard' else layout.length
+        self.fusion_len = self.attr_num + kept
+
         if not args.use_mm_former:
-            print('Without MM-former, Using Linear Projection Instead')
+            print('Fusion Transformer replaced by one linear layer over the token sequence')
             self.linear_layer = nn.Linear(self.fusion_len, self.attr_num)
         else:
             self.blocks = vit.blocks[-args.mm_layers:]
@@ -30,10 +32,10 @@ class TransformerClassifier(nn.Module):
     def forward(self, imgs, clip_model):
         mm_attenmap = []
         b_s = imgs.shape[0]
-        clip_image_features, all_class, attenmap = clip_model.visual(imgs.type(clip_model.dtype))
+        clip_image_features, all_class = clip_model.visual(imgs.type(clip_model.dtype))
         text_features = clip_model.encode_text(self.text).to("cuda").float()
         
-        if self.args.use_div:
+        if self.args.use_GL:
             final_similarity, logits_per_image = clip_model.forward_aggregate(all_class, text_features)
         else: 
             final_similarity = None

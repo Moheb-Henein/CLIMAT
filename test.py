@@ -8,9 +8,10 @@ from dataset.AttrDataset import MultiModalAttrDataset, get_transform
 from batch_engine import valid_trainer
 from models.base_block import *
 from tools.function import get_pedestrian_metrics
-from tools.utils import set_seed
+from tools.utils import set_seed, load_trained_state
 from clip import clip
 from clip.model import *
+from train import build_criterion, set_trainable
 
 set_seed(605)
 device = "cuda"
@@ -55,6 +56,9 @@ def main(args):
     if torch.cuda.is_available():
         model = model.cuda()
 
+    set_trainable(model, args.mmformer_update_parameters)
+    set_trainable(clip_model, args.clip_update_parameters)
+
     # 3. Locate and Load the Best Model Checkpoint
     log_dir = os.path.join('logs', args.dataset, args.experiment_name)
     checkpoint_path = os.path.join(log_dir, "best_model.pth")
@@ -63,10 +67,10 @@ def main(args):
         raise FileNotFoundError(f"Could not find checkpoint at: {checkpoint_path}")
 
     print(f"Loading checkpoint from: {checkpoint_path}")
-    checkpoint = torch.load(checkpoint_path, weights_only=False)
+    checkpoint = torch.load(checkpoint_path, weights_only=True)
     
     model.load_state_dict(checkpoint['model_state_dict'])
-    clip_model.load_state_dict(checkpoint['clip_model'])
+    load_trained_state(clip_model, checkpoint['clip_model'])
     
     saved_epoch = checkpoint.get('epoch', 'Unknown')
     saved_thresholds = checkpoint.get('thresholds', None)
@@ -82,8 +86,7 @@ def main(args):
     model.eval()
     clip_model.eval()
     
-    # Dummy criterion just required by valid_trainer signature
-    criterion = torch.nn.BCEWithLogitsLoss()
+    criterion = build_criterion(args)
 
     test_loss, test_gt, test_probs = valid_trainer(
         model=model,
