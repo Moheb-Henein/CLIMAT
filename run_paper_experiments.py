@@ -6,6 +6,9 @@
 
 Finished runs (those with results.json) are skipped, so the script can be restarted. Options after
 "--" are passed to every train.py call.
+
+To move work to another machine, give --only there and add the variant names (such as div_16) to
+logs/<name>_skip.txt here. The file is read before each run starts.
 """
 import argparse
 import os
@@ -37,6 +40,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--gpus", nargs="+", default=["0"], help="One entry per run to keep going at once")
     parser.add_argument("--name", default="paper", help="Results go to logs/<dataset>/<name>/<run>")
+    parser.add_argument("--only", nargs="+", help="Variants to run, such as full div_2 (default: all)")
     parser.add_argument("--dry_run", action="store_true")
     argv, extra = sys.argv[1:], []
     if "--" in argv:
@@ -45,16 +49,19 @@ def main():
 
     queue = []
     for dataset, variant, flags, seed in all_runs():
+        if options.only and variant not in options.only:
+            continue
         experiment = f"{options.name}/{variant}_seed{seed}"
         done = os.path.exists(os.path.join("logs", dataset, experiment, "results.json"))
         command = [sys.executable, "train.py", dataset, "--seed", str(seed), "--experiment_name", experiment, *flags, *extra]
         print(f"{'done' if done else 'todo'}  {' '.join(command[1:])}")
         if not done:
-            queue.append((dataset, experiment, command))
+            queue.append((dataset, variant, experiment, command))
     print(f"{len(queue)} runs to do")
     if options.dry_run:
         return
 
+    skip_file = os.path.join("logs", f"{options.name}_skip.txt")
     lock, failed = threading.Lock(), []
 
     def worker(gpu):
@@ -62,7 +69,10 @@ def main():
             with lock:
                 if not queue:
                     return
-                dataset, experiment, command = queue.pop(0)
+                dataset, variant, experiment, command = queue.pop(0)
+            if os.path.exists(skip_file) and variant in open(skip_file).read().split():
+                print(f"skipped {dataset} {experiment}, listed in {skip_file}", flush=True)
+                continue
             folder = os.path.join("logs", dataset, experiment)
             os.makedirs(folder, exist_ok=True)
             start = time.time()

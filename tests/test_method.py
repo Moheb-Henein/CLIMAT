@@ -112,6 +112,22 @@ def test_region_sees_only_its_band():
     print("  changing patch rows 5-6 moves only the tokens of region 2 and the global tokens in layer 1")
 
 
+def test_images_do_not_mix():
+    args, clip_model, _ = build()
+    generator = torch.Generator("cuda").manual_seed(3)
+    classes = torch.randn(3, 5, 768, device="cuda", generator=generator)
+    text = torch.randn(6, 768, device="cuda", generator=generator)
+    changed = classes.clone()
+    changed[2, 1:] = torch.randn(4, 768, device="cuda", generator=generator)  # regions of the last image only
+    with torch.no_grad():
+        before, after = (clip_model.forward_aggregate(x, text)[0] for x in (classes, changed))
+        alone = torch.cat([clip_model.forward_aggregate(classes[i:i + 1], text)[0] for i in range(3)])
+    assert torch.equal(before[:2], after[:2]) and not torch.equal(before[2], after[2])
+    assert torch.allclose(before, alone, atol=1e-5), "scores must not depend on the other images"
+    assert not clip_model.agg_bn.training and clip_model.agg_bn.num_batches_tracked == 0
+    print("  regional scores are computed per image; agg_bn uses no batch statistics (scale and shift only)")
+
+
 def test_ablations_change_one_thing():
     parts = {}
     for name, options in {"full": [], "no text prompt": ["--no-use_textprompt"],
@@ -166,6 +182,9 @@ def test_losses():
     assert isinstance(criterion, AsymmetricLoss)
     assert torch.allclose(compute_losses(logits, logits, target, criterion, args)[2], expected, atol=1e-5)
     assert torch.allclose(compute_losses(logits, None, target, criterion, args)[1], expected, atol=1e-5)
+    with torch.no_grad():
+        criterion(logits, target)
+        assert not torch.is_grad_enabled(), "the loss must not switch gradients back on"
     print("  both classification losses and the alignment loss equal the paper's equations")
 
 
