@@ -38,6 +38,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--name", default="paper")
     parser.add_argument("--only", nargs="+")
+    parser.add_argument("--digits", type=int, default=4, help="Decimals in the mean and deviation tables")
     options = parser.parse_args()
     for dataset, classes in CLASSES.items():
         groups = defaultdict(list)
@@ -59,7 +60,8 @@ def main():
         for variant, rows in groups.items():
             if len(rows) > 1:
                 print(f"\n{dataset} {variant}: mean ± sample standard deviation over {len(rows)} seeds")
-                show = lambda key: "{:.4f} ± {:.4f}".format(np.mean([r[key] for r in rows]), np.std([r[key] for r in rows], ddof=1))
+                show = lambda key: (
+                    f"{np.mean([r[key] for r in rows]):.{options.digits}f} ± {np.std([r[key] for r in rows], ddof=1):.{options.digits}f}")
                 print("  " + "  ".join(f"{key} {show(key)}" for key in AGGREGATES + ["mAP"]))
                 for label in classes:
                     print(f"  {label:7s}" + "  ".join(f"{name} {show(f'{label} {name}')}" for name in ("P", "R", "F1")))
