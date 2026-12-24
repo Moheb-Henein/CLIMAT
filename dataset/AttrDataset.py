@@ -119,7 +119,10 @@ class MultiModalAttrDataset(data.Dataset):
         self.attr_num = len(self.attr_id)
         self.attributes = dataset_info.attributes
         self.attr_name = getattr(dataset_info, 'attr_name', self.attributes)
+        # The split files store an absolute image folder. On another machine, use the same folder in this repository.
         self.root_path = dataset_info.root
+        if not os.path.isdir(self.root_path):
+            self.root_path = os.path.join(dataset_dir, self.root_path.split('/dataset/')[-1])
         self.dataset = args.dataset
         self.split = split
     def __getitem__(self, index):
