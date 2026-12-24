@@ -71,7 +71,7 @@ def argument_parser():
     parser.add_argument("--mm_layers", type=int, default=2)
     
     parser.add_argument("--div_num", type=int, default=4)
-    parser.add_argument("--overlap_row", type=int, default=0, help="Patch rows shared by neighbouring regions")
+    parser.add_argument("--overlap_row", type=int, default=2, help="Patch rows shared by neighbouring regions")
     parser.add_argument("--text_prompt", type=int, default=16)
     parser.add_argument("--vis_prompt", type=int, default=50)
     parser.add_argument("--clip_lr", type=float, default=None)
@@ -88,9 +88,9 @@ def argument_parser():
                         help="Let the end-of-text token attend to the text prompts")
     parser.add_argument("--class_weights", action=argparse.BooleanOptionalAction, default=False,
                         help="Multiply the boundary loss by negatives/positives per class")
-    parser.add_argument("--smooth_l1_beta", type=float, default=1.0, help="Smooth L1 transition point")
-    parser.add_argument("--align_loss", choices=["bce", "main"], default="bce",
-                        help="Alignment loss: binary cross-entropy, or the main classification loss")
+    parser.add_argument("--smooth_l1_beta", type=float, default=0.15, help="Smooth L1 transition point")
+    parser.add_argument("--align_loss", choices=["bce", "main"], default="main",
+                        help="Alignment loss: the main classification loss, or binary cross-entropy")
 
     parser.add_argument("--train_split", type=str, default="train", choices=['train', 'trainval'])
     parser.add_argument("--valid_split", type=str, default="val", choices=['test', 'val'])

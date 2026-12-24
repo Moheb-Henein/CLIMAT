@@ -2,6 +2,9 @@ import json
 import os
 import pprint
 from collections import OrderedDict
+
+os.environ.setdefault('PYTORCH_CUDA_ALLOC_CONF', 'expandable_segments:True')  # avoids fragmentation at batch 128
+
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
@@ -163,6 +166,7 @@ def trainer(epoch, model, clip_model, train_loader, valid_loader, criterion, opt
             args=args
         )
         
+        torch.cuda.empty_cache()
         valid_loss, valid_gt, valid_probs = valid_trainer(
             model=model,
             clip_model=clip_model,

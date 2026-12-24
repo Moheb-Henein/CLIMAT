@@ -42,10 +42,17 @@ def test_layout_matches_paper():
     assert layout.class_pos == [0, 11, 22, 33, 44]
     assert layout.prompt_pos[0] == list(range(1, 11)) and layout.prompt_pos[4] == list(range(45, 55))
     assert layout.band_patches(1) == list(range(55 + 64, 55 + 128))
-    rows = {2: [8, 8], 3: [5, 6, 5], 4: [4] * 4, 5: [3, 3, 4, 3, 3], 8: [2] * 8, 16: [1] * 16}
-    for div, expected in rows.items():
-        layout = RegionLayout(16, 50, div)
-        assert [last - first for first, last in layout.bands] == expected
+    equal = {2: [8, 8], 3: [5, 6, 5], 4: [4] * 4, 5: [3, 3, 4, 3, 3], 8: [2] * 8, 16: [1] * 16}
+    for div, expected in equal.items():
+        assert [last - first for first, last in RegionLayout(16, 50, div).bands] == expected
+    # First and last patch row of every band with the paper's two-row overlap
+    bands = {2: "0-8 7-15", 3: "0-5 4-11 10-15", 4: "0-4 3-8 7-12 11-15", 5: "0-3 2-6 5-10 9-13 12-15",
+             8: "0-2 1-4 3-6 5-8 7-10 9-12 11-14 13-15",
+             16: "0-1 0-2 1-3 2-4 3-5 4-6 5-7 6-8 7-9 8-10 9-11 10-12 11-13 12-14 13-15 14-15"}
+    for div, expected in bands.items():
+        layout = RegionLayout(16, 50, div, overlap_row=argument_parser().parse_args(["transient"]).overlap_row)
+        assert " ".join(f"{first}-{last - 1}" for first, last in layout.bands) == expected
+        assert len(set(layout.bands)) == div, "every band is different"
         assert sum(layout.prompt_counts) == 50 and layout.length == 50 + 1 + div + 256
         mask = layout.attention_mask()
         for region in range(div):
@@ -56,7 +63,6 @@ def test_layout_matches_paper():
                   f"{layout.region_tokens(region)[-1]} see patch rows {layout.bands[region][0]}-{layout.bands[region][1] - 1}")
         free = layout.region_tokens(-1) + list(range(layout.patch_start, layout.length))
         assert (mask[free] == 0).all(), "global tokens and patches see everything"
-    print("  Div 4 with overlap 2:", [b - a for a, b in RegionLayout(16, 50, 4, 2).bands], "rows")
 
 
 def test_prompts_train_and_matter():
@@ -91,7 +97,7 @@ def test_region_sees_only_its_band():
     images = torch.randn(1, 3, 224, 224, generator=torch.Generator().manual_seed(1)).cuda()
     layout, visual = clip_model.visual.transformer.layout, clip_model.visual
     changed = images.clone()
-    changed[:, :, 56:112] = 0  # patch rows 4-7, i.e. region 2
+    changed[:, :, 5 * 14:7 * 14] = 0  # patch rows 5-6, which only region 2 covers
     outputs = []
     first_block = visual.transformer.resblocks[0]
     hook = first_block.register_forward_hook(lambda module, inputs, output: outputs.append(output.float()))
@@ -103,7 +109,7 @@ def test_region_sees_only_its_band():
         moved = difference[layout.region_tokens(region)]
         assert (moved > 0).all() if region == 1 else (moved == 0).all(), region
     assert difference[layout.class_pos[0]] > 0
-    print("  changing patch rows 4-7 moves only the tokens of region 2 and the global tokens in layer 1")
+    print("  changing patch rows 5-6 moves only the tokens of region 2 and the global tokens in layer 1")
 
 
 def test_ablations_change_one_thing():
@@ -133,13 +139,24 @@ def test_losses():
     logits, target = torch.randn(5, 6), torch.rand(5, 6)
     p = torch.sigmoid(logits)
     weight = 1 + 3 * (torch.exp(-(target - 0.35) ** 2 / (2 * 0.15 ** 2)) + torch.exp(-(target - 0.65) ** 2 / (2 * 0.15 ** 2)))
-    expected = (weight * 0.5 * (p - target) ** 2).mean()  # Smooth L1 with transition 1 on differences below 1
+
+    def boundary_loss(prediction):
+        error = (prediction - target).abs()
+        return (weight * torch.where(error < 0.15, 0.5 * error ** 2 / 0.15, error - 0.075)).mean()
+
     similarity = torch.randn(5, 6)
     total, main, align = compute_losses(logits, similarity, target, build_criterion(args), args)
-    assert torch.allclose(main, expected)
-    q = torch.sigmoid(similarity)
-    assert torch.allclose(align, -(target * q.log() + (1 - target) * (1 - q).log()).mean(), atol=1e-5)
+    assert torch.allclose(main, boundary_loss(p))
+    assert torch.allclose(align, boundary_loss(similarity))
     assert torch.allclose(total, main + 0.5 * align)
+
+    # Weight the loss object really uses: loss divided by the unweighted Smooth L1 of the same error
+    criterion, measured = build_criterion(args), []
+    for t in (0, 0.2, 0.35, 0.5, 0.65, 0.8, 1):
+        t = torch.full((1, 6), float(t))
+        measured.append((criterion(t + 0.1, t) / (0.5 * 0.1 ** 2 / 0.15)).item())
+    print("  measured boundary weight at targets 0, .2, .35, .5, .65, .8, 1:", [round(w, 2) for w in measured])
+    assert torch.allclose(torch.tensor(measured)[[0, 2, 3, 4, 6]], torch.tensor([1.20, 4.41, 4.64, 4.41, 1.20]), atol=0.006)
 
     args = argument_parser().parse_args(["MLW"])
     target = (target > 0.5).float()
@@ -147,6 +164,7 @@ def test_losses():
     expected = -(target * (1 - p) * p.log() + (1 - target) * shifted ** 1.5 * (1 - shifted).log()).mean()
     criterion = build_criterion(args)
     assert isinstance(criterion, AsymmetricLoss)
+    assert torch.allclose(compute_losses(logits, logits, target, criterion, args)[2], expected, atol=1e-5)
     assert torch.allclose(compute_losses(logits, None, target, criterion, args)[1], expected, atol=1e-5)
     print("  both classification losses and the alignment loss equal the paper's equations")
 

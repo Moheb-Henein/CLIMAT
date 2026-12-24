@@ -13,7 +13,9 @@ def compute_losses(logits, similarity, target, criterion, args):
     """Returns (total, classification, alignment) losses in full precision.
 
     Losses defined on probabilities get sigmoid(logits); losses that apply the sigmoid themselves
-    get the logits, so that it is never applied twice.
+    get the logits, so that it is never applied twice. The alignment loss is the same loss on the
+    aggregated image-text similarity: those scores start as probabilities in [0, 1] and pass a learnable
+    scale and shift, so the boundary loss takes them as they are and ASL applies its own sigmoid.
     """
     takes_logits = getattr(criterion, 'takes_logits', isinstance(criterion, torch.nn.BCEWithLogitsLoss))
     logits = logits.float()

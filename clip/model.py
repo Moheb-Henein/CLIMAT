@@ -167,9 +167,24 @@ class LayerNorm(nn.LayerNorm):
         return ret.type(orig_type)
 
 
+class QuickGELUFunction(torch.autograd.Function):
+    """x * sigmoid(1.702 x), keeping only x for the backward pass to save memory."""
+
+    @staticmethod
+    def forward(ctx, x):
+        ctx.save_for_backward(x)
+        return x * torch.sigmoid(1.702 * x)
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, = ctx.saved_tensors
+        s = torch.sigmoid(1.702 * x)
+        return grad * (s + 1.702 * x * s * (1 - s))
+
+
 class QuickGELU(nn.Module):
     def forward(self, x: torch.Tensor):
-        return x * torch.sigmoid(1.702 * x)
+        return QuickGELUFunction.apply(x)
 
 
 class ResidualAttentionBlock(nn.Module):
