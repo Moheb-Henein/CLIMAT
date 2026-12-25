@@ -3,6 +3,8 @@
 #
 # This source code is licensed under the license found in the
 # LICENSE file in the root directory of this source tree.
+#
+# From iBOT (https://github.com/bytedance/ibot, utils.py), Apache-2.0: third_party_licenses/Apache-2.0.txt. Modified for CLIMAT.
 
 """
 Mostly copy-paste from torchvision references or other public repos like DETR:

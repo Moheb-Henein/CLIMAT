@@ -42,6 +42,15 @@ dataset/
     └── mlw.pkl                    # labels and splits
 ```
 
+`dataset/splits/` lists the images of each split in the paper. Download the images and the original annotations (`annotations/` for Transient Attributes, `train.txt` and `test.txt` for MLW), then build the two label files:
+
+```bash
+python dataset/preprocess/make_paper_data.py transient
+python dataset/preprocess/make_paper_data.py MLW
+```
+
+The Transient Attributes page licenses that dataset under CC BY 4.0.
+
 ## Training
 
 The defaults are the paper's settings for each dataset.
@@ -77,6 +86,8 @@ Use the same options as in training:
 python test.py transient --experiment_name my_run
 ```
 
+The trained weights of the main and ablation models will be linked here.
+
 ## Main options
 
 Run `python train.py --help` for the full list.
@@ -105,7 +116,19 @@ python clip_linear_probe.py transient    # frozen CLIP and a linear classifier
 python clip_coop_train.py transient      # CoOp prompt learning
 ```
 
+## Figures and inference time
+
+These scripts read the runs made by `run_paper_experiments.py`.
+
+| Script | Content |
+|:--|:--|
+| `attention_maps.py`, `error_maps.py` | Fusion attention maps with and without the region-aware module |
+| `prediction_grid.py` | Example predictions of every type for each class |
+| `inference_time.py` | Inference time and GPU memory per image |
+
 ## Notebooks
+
+The notebooks are saved without outputs. The last three use the seed 42 runs of `run_paper_experiments.py`.
 
 | Notebook | Content |
 |:--|:--|
