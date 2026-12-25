@@ -1,4 +1,4 @@
-"""Inference time per image of a trained model, measured on one GPU that should be idle.
+"""Inference time and peak GPU memory per image of a trained model, measured on one GPU that should be idle.
 
     python inference_time.py transient paper/full_seed42
 
@@ -38,6 +38,8 @@ def main():
     model.load_state_dict(checkpoint["model_state_dict"])
     load_trained_state(clip_model, checkpoint["clip_model"])
 
+    torch.cuda.empty_cache()
+    weights = torch.cuda.memory_allocated()
     images, reading = [], []
     for index in range(options.images):
         start = time.perf_counter()
@@ -47,6 +49,7 @@ def main():
         images.append(image[image.shape[0] // 2][None] if options.single_crop else image)
     batches = [torch.cat(images[i:i + options.batch]) for i in range(0, options.images - options.batch + 1, options.batch)]
     times = []
+    torch.cuda.reset_peak_memory_stats()
     with torch.no_grad():
         for batch in batches[:1] * 20 + batches:  # the first 20 are warm-up
             batch = batch.cuda()
@@ -59,6 +62,12 @@ def main():
     print(f"{options.dataset} {options.experiment} on {torch.cuda.get_device_name()}: {images[0].shape[0]} crop(s) per image, "
           f"batch of {options.batch} image(s), {len(times) * options.batch} images")
     print(f"  model: mean {times.mean():.2f} ms per image, standard deviation {times.std():.2f}, median {np.median(times):.2f}")
+    size = lambda count: f"{count / 1e9:.2f} GB ({count / 2 ** 30:.2f} GiB)"
+    precision = {str(p.dtype)[6:] for p in clip_model.parameters()}, {str(p.dtype)[6:] for p in model.parameters()}
+    free, total = torch.cuda.mem_get_info()
+    print(f"  peak memory: allocated {size(torch.cuda.max_memory_allocated())}, reserved {size(torch.cuda.max_memory_reserved())}; "
+          f"weights alone {size(weights)}; precision CLIP {precision[0]}, fusion {precision[1]}")
+    print(f"  whole GPU in use, all processes: {size(total - free)}")
     print(f"  reading and resizing one image on the CPU: mean {1000 * np.mean(reading):.2f} ms")
 
 
