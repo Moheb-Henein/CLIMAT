@@ -30,7 +30,13 @@ OLD = {"transient": [
     ["00019920/20120816_005719", "00023947/20130106_142709", "90000002/24", "00018769/20121205_053531"],
     ["00010302/20110311_061924", "00018897/20120412_114107", "00019827/20130111_170600", "00015822/20120915_194728"],
     ["90000014/62", "00018118/20120623_155531", "00019000/145", "00018071/20120223_003851"],
-    ["00008402/20121026_151111", "00000325/36", "00011616/20121027_072136", "00000441/21"]]}
+    ["00008402/20121026_151111", "00000325/36", "00011616/20121027_072136", "00000441/21"]],
+       "MLW": [
+    ["weather_00020", "weather_15853", "weather_03742", "weather_13714"],
+    ["weather_15689", "weather_15094", "weather_15545", "weather_05277"],
+    ["weather_12807", "weather_19334", "weather_03545", "weather_12281"],
+    ["weather_16970", "weather_17246", "weather_09403", "weather_13203"],
+    ["weather_11250", "weather_07577", "weather_15485", "weather_08591"]]}
 
 
 def main():
@@ -53,7 +59,7 @@ def main():
     camera = (lambda name: name.split("/")[0]) if options.dataset == "transient" else (lambda name: name)
 
     cells = [(label, row) for label in range(len(labels)) for row in range(4)]
-    old = {(label, row): OLD[options.dataset][label][row] + ".jpg" for label, row in cells} if options.dataset in OLD else {}
+    old = {(label, row): OLD[options.dataset][label][row] + ".jpg" for label, row in cells} 
     chosen = {key: names.index(name) for key, name in old.items()
               if name in names and cell[ROWS[key[1]]][names.index(name), key[0]]}
     kept = set(chosen)
@@ -81,7 +87,7 @@ def main():
             axis.set_ylabel(ROWS[row], fontsize=20, fontweight="bold", rotation=0, labelpad=26, va="center")
         if (label, row) not in chosen:
             axis.set_axis_off()
-            records.append([labels[label], ROWS[row], "no example", old.get((label, row), ""), "", "", "", "", ""])
+            records.append([labels[label], ROWS[row], "no example", old[label, row], "", "", "", "", ""])
             continue
         index = chosen[label, row]
         axis.imshow(Image.open(os.path.join(root, names[index])).convert("RGB"))
@@ -91,10 +97,9 @@ def main():
             if len(members):
                 axis.text(x, y, "\n".join([kind + ":", *members]), color=color, fontsize=11, fontweight="bold", ha=horizontal, va=vertical,
                           transform=axis.transAxes, bbox=dict(facecolor="white", alpha=0.75, edgecolor="none", pad=1.5))
-        before = old.get((label, row), "")
-        reason = "" if (label, row) in kept else "first version not available" if not before else \
-            "not in the test split" if before not in names else "the prediction changed"
-        records.append([labels[label], ROWS[row], "kept" if (label, row) in kept else "replaced" if before else "new", before, reason, names[index],
+        before = old[label, row]
+        reason = "" if (label, row) in kept else "not in the test split" if before not in names else "the prediction changed"
+        records.append([labels[label], ROWS[row], "kept" if (label, row) in kept else "replaced", before, reason, names[index],
                         f"{saved['probability'][index, label]:.3f}", f"{saved['target'][index, label]:.3f}",
                         "; ".join(f"{kind}: {', '.join(np.asarray(labels)[cell[kind][index]])}" for kind in ("TP", "FN", "FP") if cell[kind][index].any())])
 
@@ -108,7 +113,7 @@ def main():
     os.makedirs(options.output, exist_ok=True)
     name = os.path.join(options.output, f"{options.dataset.lower()}_test_grid_retrained")
     for extension in ("png", "pdf"):
-        figure.savefig(f"{name}.{extension}", dpi=200)
+        figure.savefig(f"{name}.{extension}", dpi=200, bbox_inches="tight", pad_inches=0.05)
     with open(f"{name}_images.csv", "w", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(["label", "cell", "status", "image in first version", "reason", "image now", "probability", "annotation", "shown on image"])
