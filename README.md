@@ -138,4 +138,4 @@ The notebooks are saved without outputs. The last three use the seed 42 runs of 
 
 ## Licence and acknowledgments
 
-CLIMAT is released under the [MIT licence](LICENSE). It builds on [PromptPAR / OpenPAR](https://github.com/Event-AHU/OpenPAR), [OpenAI CLIP](https://github.com/openai/CLIP) and [pytorch-image-models](https://github.com/huggingface/pytorch-image-models). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for their licences. The datasets keep their own terms.
+CLIMAT is released under the [MIT licence](LICENSE). It builds on [PromptPAR / OpenPAR](https://github.com/Event-AHU/OpenPAR), [OpenAI CLIP](https://github.com/openai/CLIP) and [pytorch-image-models](https://github.com/huggingface/pytorch-image-models). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for their licences. It also lists files in the first commits that the MIT licence does not cover. The datasets keep their own terms.
