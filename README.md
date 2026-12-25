@@ -86,7 +86,14 @@ Use the same options as in training:
 python test.py transient --experiment_name my_run
 ```
 
-The trained weights of the main and ablation models will be linked here.
+### Trained weights
+
+The 33 models of the paper (11 configurations, 3 seeds each) are on Zenodo: [10.5281/zenodo.25640656](https://doi.org/10.5281/zenodo.25640656). Unpack `CLIMAT_weights.zip` in the main folder, then test a model:
+
+```bash
+python test.py transient --experiment_name paper/full_seed42
+python test.py transient --experiment_name paper/div_8_seed42 --div_num 8
+```
 
 ## Main options
 
@@ -135,6 +142,10 @@ The notebooks are saved without outputs. The last three use the seed 42 runs of 
 | `transient_dataset_visualization.ipynb`, `mlw_dataset_visualization.ipynb` | Samples, label frequencies and co-occurrence |
 | `test_error_analysis_transient.ipynb`, `test_error_analysis_mlw.ipynb` | Test errors per class |
 | `Attention Visualization.ipynb` | Fusion attention maps with and without regions |
+
+## Citation
+
+> Henein, M. M. R., Ayyad, M., Alam, S., Mordohai, P., & Temimi, M. (2026). *CLIMAT: code and trained weights for multi-label weather recognition* (Version 1.0.0) [Software]. Zenodo. https://doi.org/10.5281/zenodo.25640656
 
 ## Licence and acknowledgments
 
