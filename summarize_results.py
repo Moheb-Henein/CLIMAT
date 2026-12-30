@@ -2,6 +2,9 @@
 
     python summarize_results.py                 # every variant in logs/<dataset>/paper
     python summarize_results.py --only full     # selected variants
+
+The run with seed 2026 is the one in the main tables. It is shown, but left out of the means, which
+the ablation tables take over seeds 42, 123 and 605.
 """
 import argparse
 import glob
@@ -10,6 +13,8 @@ import os
 from collections import defaultdict
 
 import numpy as np
+
+from run_paper_experiments import MAIN_SEED
 
 CLASSES = {
     "transient": ["Sunny", "Cloudy", "Foggy", "Snowy", "Moist", "Rainy", "Other"],
@@ -51,7 +56,8 @@ def main():
             row = metrics(saved["target"], saved["probability"], dataset)
             assert abs(row["CF1"] - result["CF1"]) < 1e-9 and abs(row["OF1"] - result["OF1"]) < 1e-9, path
             row["mAP"] = result["mAP"]
-            groups[variant].append(row)
+            if int(seed) != MAIN_SEED:
+                groups[variant].append(row)
             print(f"\n{dataset} {variant}, seed {seed}: best epoch {result['best_epoch']} of {result['epochs_run']}, "
                   f"validation CF1 {result['valid_cf1']:.4f}, mAP {result['mAP']:.4f}")
             print("  " + "  ".join(f"{key} {row[key]:.4f}" for key in AGGREGATES))

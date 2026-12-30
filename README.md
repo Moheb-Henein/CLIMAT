@@ -62,12 +62,14 @@ python train.py MLW --seed 42 --experiment_name my_run
 
 Each run writes the log, `best_model.pth` (trained weights only), `results.json` and the test predictions to `logs/<dataset>/<experiment_name>/`. The checkpoint with the best validation CF1 is tested once, at a threshold of 0.5.
 
-To train every configuration in the paper with seeds 42, 123 and 605, then print the tables:
+To train every model in the paper, then print the tables:
 
 ```bash
 python run_paper_experiments.py --gpus 0 1
 python summarize_results.py
 ```
+
+The main tables use one run of the full model with seed 2026. The ablation tables use the mean over seeds 42, 123 and 605.
 
 ### Ablations
 
@@ -88,10 +90,17 @@ python test.py transient --experiment_name my_run
 
 ### Trained weights
 
-The 33 models of the paper (11 configurations, 3 seeds each) are on Zenodo: [10.5281/zenodo.25640656](https://doi.org/10.5281/zenodo.25640656). Unpack `CLIMAT_weights.zip` in the main folder, then test a model:
+The 35 models of the paper are on Zenodo: [10.5281/zenodo.25790179](https://doi.org/10.5281/zenodo.25790179).
+
+| Models | Seeds | Used in |
+|:--|:--|:--|
+| Full model on Transient and MLW (`full_seed2026`) | 2026 | Main tables |
+| 11 configurations, including the full model on both datasets | 42, 123, 605 | Ablation tables |
+
+Unpack `CLIMAT_weights.zip` in the main folder, then test a model:
 
 ```bash
-python test.py transient --experiment_name paper/full_seed42
+python test.py transient --experiment_name paper/full_seed2026
 python test.py transient --experiment_name paper/div_8_seed42 --div_num 8
 ```
 
@@ -125,7 +134,7 @@ python clip_coop_train.py transient      # CoOp prompt learning
 
 ## Figures and inference time
 
-These scripts read the runs made by `run_paper_experiments.py`.
+These scripts read the runs made by `run_paper_experiments.py`. The figures use the seed 42 models.
 
 | Script | Content |
 |:--|:--|
@@ -145,7 +154,7 @@ The notebooks are saved without outputs. The last three use the seed 42 runs of 
 
 ## Citation
 
-> Henein, M. M. R., Ayyad, M., Alam, S., Mordohai, P., & Temimi, M. (2026). *CLIMAT: code and trained weights for multi-label weather recognition* (Version 1.0.0) [Software]. Zenodo. https://doi.org/10.5281/zenodo.25640656
+> Henein, M. M. R., Ayyad, M., Alam, S., Mordohai, P., & Temimi, M. (2026). *CLIMAT: code and trained weights for multi-label weather recognition* (Version 1.1.0) [Software]. Zenodo. https://doi.org/10.5281/zenodo.25790179
 
 ## Licence and acknowledgments
 
